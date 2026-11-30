@@ -285,6 +285,13 @@ impl Picture {
         if width.max(height) > scaena_core::displaylist::MAX_IMAGE_SIDE {
             return Err(PaintError::Png(format!("{width} × {height} px: larger than an image may be (SPEC §3.3)")));
         }
+        // Nor is one of more pixels than a painter's raster holds, which its side alone allowed
+        // twice of, as the JPEG decoder holds (lift-up 20261110 SEC-1; lift-up 20261129 SEC-2).
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(PaintError::Png(format!(
+                "{width} × {height} px; images are at most {MAX_PIXELS} pixels (SPEC §3.3)"
+            )));
+        }
         let size = reader.output_buffer_size().ok_or_else(|| PaintError::Png("image too large".into()))?;
         let mut buf = vec![0; size];
         let info = reader.next_frame(&mut buf).map_err(bad)?;
@@ -455,6 +462,39 @@ mod picture_tests {
         let Err(PaintError::Png(e)) = Picture::decode(&wide) else { panic!("decoded an 8200 px image") };
         assert!(e.contains("8200 × 1 px"), "{e}");
         assert!(matches!(Picture::decode(b"GIF89a"), Err(PaintError::Png(_))));
+        // Within MAX_IMAGE_SIDE a side, past MAX_PIXELS in all: refused before allocating the
+        // frame buffer, as the JPEG decoder refuses it (lift-up 20261129 SEC-2).
+        let huge = png(png::ColorType::Grayscale, png::BitDepth::One, 8192, &vec![0; 1024 * 4097], None);
+        assert!(Picture::check(&huge).is_ok(), "its header reads, as a JPEG's does");
+        let Err(err @ PaintError::Png(_)) = Picture::decode(&huge) else { panic!("decoded a 33.6 MP PNG") };
+        assert!(err.undecodable(), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("8192 × 4097 px") && msg.contains(&MAX_PIXELS.to_string()), "{msg}");
+        // Within both limits still decodes, including the exact MAX_PIXELS boundary.
+        let exact = png(png::ColorType::Grayscale, png::BitDepth::One, 8192, &vec![0; 1024 * 4096], None);
+        let ok = Picture::decode(&exact).unwrap();
+        assert_eq!((ok.width, ok.height), (8192, 4096));
+        let strip = png(png::ColorType::Grayscale, png::BitDepth::One, 8192, &[0; 1024], None);
+        let ok = Picture::decode(&strip).unwrap();
+        assert_eq!((ok.width, ok.height), (8192, 1));
+        // `Raster::from_png` enforces the same MAX_PIXELS budget before allocating.
+        let mut huge_rgba = png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[0, 0, 0, 255], None);
+        huge_rgba[16..20].copy_from_slice(&8192u32.to_be_bytes());
+        huge_rgba[20..24].copy_from_slice(&4097u32.to_be_bytes());
+        let crc = huge_rgba[12..29].iter().fold(0xFFFF_FFFFu32, |mut c, &b| {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+            c
+        }) ^ 0xFFFF_FFFF;
+        huge_rgba[29..33].copy_from_slice(&crc.to_be_bytes());
+        let Err(PaintError::Png(e)) = Raster::from_png(&huge_rgba) else {
+            panic!("Raster::from_png admitted a 33.6 MP PNG");
+        };
+        assert!(e.contains("8192 × 4097 px") && e.contains(&MAX_PIXELS.to_string()), "{e}");
+        let small = Raster { width: 1, height: 1, rgba: vec![10, 20, 30, 40] };
+        assert_eq!(Raster::from_png(&small.to_png().unwrap()).unwrap().rgba, small.rgba);
     }
 
     /// Adjustments (PLAN 2.117): an asset id with an adjustment after it is the image's pixels
@@ -631,8 +671,16 @@ impl Raster {
             }
         };
         let (width, height) = (info.width, info.height);
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap_or(0)];
-        reader.next_frame(&mut pixels).map_err(png_error)?;
+        // Same pixel budget as a painter's raster and `Picture::decode_file` (lift-up 20261129 SEC-2).
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(PaintError::Png(format!(
+                "{width} × {height} px; images are at most {MAX_PIXELS} pixels (SPEC §3.3)"
+            )));
+        }
+        let size = reader.output_buffer_size().ok_or_else(|| PaintError::Png("image too large".into()))?;
+        let mut pixels = vec![0; size];
+        let frame = reader.next_frame(&mut pixels).map_err(png_error)?;
+        pixels.truncate(frame.buffer_size());
         let rgba = match opaque {
             true => pixels.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect(),
             false => pixels,
