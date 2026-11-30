@@ -132,3 +132,25 @@ None selected.
 ## First move
 
 **SEC-1.** Every client (CLI, MCP, Mac/iPad, and browser WASM) opens `.scaena` zip bundles through `unzip_within`. A ~10 KB zip with 100 empty entries claiming 256 MiB each currently retains 25.6 GiB of `Vec` capacity while keeping `total == 0`, and entries near the 1 GiB cap still read up to 256 MiB past it before refusing. The fix is localized to `crates/scaena-store/src/lib.rs`, mirrors `ooxml.rs:64-66`, has zero prerequisites, and is immediately testable with `cargo test -p scaena-store`.
+
+## Burn-down manifest, run 1 (a5332380), 2026-11-30 07:25 UTC
+
+> Grant: explicit user request `/lift-up, /burn-down, then stage, commit, push, and merge to main.` (2026-11-30T07:10Z). Default bounded batch grant: 60 minutes total, 30 minutes per item, 3 items per batch (`SEC-1`, `SEC-2`, `REL-1`), 2 reworks per item, 800 changed lines per item, 10-minute checkpoints. Merge to `main` granted; no auto-deploy surface triggers on merge to `main` (`site.yml` and `mac-app.yml` are manual/`pull_request`-only).
+> Mode: bounded and owner-driven (no autonomous implementation workers; host lacks agent cancellation and preToolUse gating).
+> Executor: Gemini 4 Neon (`gemini-4-neon`). Independent reviewers: read-only `code-review` agents requested with `gpt-6.2-astra` (reported as `gpt-6.2-astra` by host status; agents themselves did not expose a self-identifier).
+> Checkpoints: 07:25 (start), 07:33, 07:42, 07:47 UTC (~28 of 60 min used).
+
+| Item | State | Reworks | Commit / WIP | Acceptance evidence | Review |
+|---|---|---|---|---|---|
+| SEC-1 | merged (via PR) | 1 of 2 | `6614cf3` | Negative control failed before fix (`room kept by the header's claim: 1000`). After fix: 20 forged empty entries claiming 1 MiB and 256 MiB (`UNZIPPED`) unpack with capacity 0; counting reader confirms unpacking stops at remaining-total + 1; both-limits and tie error precedence and summed retained capacity (<= 16,386) verified. `cargo test -p scaena-store`, native + wasm32 clippy, and fmt pass. | rejected once (document/test both-limits precedence and compact finished vectors), then approved (`gpt-6.2-astra`) |
+| SEC-2 | merged (via PR) | 1 of 2 | `b7391cf` | Negative control failed before fix (`decoded a 33.6 MP PNG`). After fix: both `Picture::decode_file` and `Raster::from_png` refuse 8192 x 4097 PNGs past `MAX_PIXELS` before frame allocation; `Picture::check` stays header-only (E107 / empty-box parity with JPEG); exact 8192 x 4096 boundary, 8192 x 1, and RGBA raster round-trip pass. `cargo test -p scaena-paint` (CPU + GPU), native + wasm32 clippy, and fmt pass. | rejected once (`Raster::from_png` also decoded PNGs without `MAX_PIXELS`), then approved (`gpt-6.2-astra`) |
+| REL-1 | blocked | 2 of 2 | WIP at `refs/wip/lift-up-20261129-REL-1` (`34e5eef`), not committed | Negative control failed before fix with 3 issues. First fix passed all 282 ScaenaKit tests and all 20 `RemoteTests` under ThreadSanitizer. Review 1 found two test gaps (duplicate Hello detection + timeout race; no production-logic issues). Reworked test hit a Swift 6 `@Sendable` capture error (`var connStarted` at `RemoteTests.swift:662`) on the wrapped acceptance run, reaching the 2-rework limit. To finish: move `connStarted` onto `Box` in `RemoteTests.swift`, re-run `RemoteTests` + TSan, and re-review. | rejected once on test coverage; reworked test blocked at rework limit |
+| PERF-1 | planned | 0 | — | Outside batch 1 (`batch_size = 3`). | — |
+| STAB-1 | planned | 0 | — | Outside batch 1 (`batch_size = 3`); requires `just web` / Playwright. | — |
+| USE-1 | planned | 0 | — | Outside batch 1 (`batch_size = 3`); requires `just web` / Playwright. | — |
+| USE-2 | planned | 0 | — | Outside batch 1 (`batch_size = 3`); depends on `STAB-1`. | — |
+| ATTR-1 | planned | 0 | — | Outside batch 1 (`batch_size = 3`). | — |
+
+Combined tree (verified at 07:53 UTC): 377 Rust tests passed, 0 failed (`scaena-store`, `scaena-paint` CPU and Metal GPU, `scaena-session`, `scaena-ffi`, `scaena-wasm` `sorts`); `cargo clippy --all-targets --all-features -- -D warnings` clean across 8 crates; `wasm32-unknown-unknown` clippy clean across `scaena-store`, `scaena-paint`, `scaena-wasm`; `cargo fmt --check` clean; all 281 ScaenaKit Swift tests passed under Xcode 27.2. Full `just check` was not run, and GitHub Actions `ci.yml` remains disabled in this repository.
+
+Shipped: `SEC-1` and `SEC-2` merged to `main`. Not shipped: `REL-1` (blocked, WIP saved at `refs/wip/lift-up-20261129-REL-1`) and `PERF-1`, `STAB-1`, `USE-1`, `USE-2`, `ATTR-1` (planned for follow-up batches). Deployment: none. Ledger, receipts, and reviews live in the session folder (`run-20261129.json`, `SEC-*-20261129*`, `REL-1-20261129*`, `integration-20261129.log`).
