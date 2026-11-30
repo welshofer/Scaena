@@ -180,9 +180,10 @@ import Testing
 /// The sheet's width read as the browser's field reads it, and the pixels it makes: a whole number
 /// from 2 to 8192, made even, the height the canvas's proportions give it.
 @Test func aMoviesWidthIsReadAndItsHeightFollowsTheCanvas() {
-    #expect(MovieSize.width("1280") == 1280 && MovieSize.width(" 640 ") == 640)
+    #expect(MovieSize.width("1280") == 1280 && MovieSize.width(" 640 ") == 640 && MovieSize.width("2") == 2 && MovieSize.width("8192") == 8192)
     #expect(MovieSize.width("1") == nil && MovieSize.width("9000") == nil)
     #expect(MovieSize.width("12.5") == nil && MovieSize.width("wide") == nil)
+    #expect(MovieSize.width("1e30") == nil && MovieSize.width("-1e30") == nil && MovieSize.width("99999999999999999999") == nil && MovieSize.width("1e308") == nil)
     #expect(MovieSize.rates == [24, 30, 60] && MovieSize.fps == 30)
     let made = MovieSize.pixels(width: 1281, canvas: CGSize(width: 1920, height: 1080))
     #expect(made.width == 1280 && made.height == 720, "\(made)")
