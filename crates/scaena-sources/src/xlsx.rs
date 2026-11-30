@@ -163,11 +163,17 @@ fn rows(doc: &Element, strings: &[String], workbook: &mut usize) -> Result<Vec<V
     let mut held = 0usize;
     for row in doc.child("sheetData").into_iter().flat_map(|d| d.all("row")).take(MOST_ROWS) {
         let mut cells: Vec<String> = Vec::new();
+        let mut next_col = 0usize;
+        let mut peak = 0usize;
         for c in row.all("c") {
             let at = match c.attr("r") {
-                Some(r) => column(r)?.unwrap_or(cells.len()),
-                None => cells.len(),
+                Some(r) => column(r)?.unwrap_or(next_col),
+                None => next_col,
             };
+            if at >= MOST_COLUMNS {
+                return Err(SourceError::Unreadable("a row runs past column XFD, the last a sheet has".into()));
+            }
+            next_col = at + 1;
             let v = c.child("v").map(|v| v.text()).unwrap_or_default();
             let text = match c.attr("t") {
                 Some("s") => v.trim().parse::<usize>().ok().and_then(|i| strings.get(i)).cloned().unwrap_or_default(),
@@ -176,16 +182,23 @@ fn rows(doc: &Element, strings: &[String], workbook: &mut usize) -> Result<Vec<V
                 Some("n") | None => shown(v),
                 _ => v,
             };
-            if at >= cells.len() {
-                cells.resize(at + 1, String::new());
+            if text.is_empty() {
+                if at < cells.len() {
+                    cells[at] = text;
+                }
+            } else {
+                if at >= cells.len() {
+                    cells.resize(at + 1, String::new());
+                    peak = peak.max(cells.len());
+                }
+                cells[at] = text;
             }
-            cells[at] = text;
         }
         while cells.last().is_some_and(String::is_empty) {
             cells.pop();
         }
-        held += cells.len();
-        *workbook += cells.len();
+        held = held.saturating_add(peak);
+        *workbook = workbook.saturating_add(peak);
         if held > MOST_CELLS || *workbook > MOST_WORKBOOK_CELLS {
             break;
         }
@@ -258,5 +271,64 @@ mod tests {
         let names: Vec<&str> = wide.split(',').collect();
         assert_eq!(names.len(), MOST_COLUMNS);
         assert_eq!((names[0], names[1], names[MOST_COLUMNS - 1]), ("x", "x 2", "x 16384"));
+    }
+
+    /// Sparse empty `XFD` cells, write-then-clear `XFD` rows, and cells omitting `r` stay within
+    /// `MOST_COLUMNS`, `MOST_CELLS`, and `MOST_WORKBOOK_CELLS` (lift-up 20261130-2 SEC-1).
+    #[test]
+    fn empty_xfd_cleared_xfd_and_omitted_ref_rows_stay_within_bounds() {
+        let parse_rows = |sheet_xml: &str, workbook: &mut usize| -> Result<Vec<Vec<String>>, SourceError> {
+            let doc = crate::xml::parse(sheet_xml).unwrap();
+            rows(&doc, &[], workbook)
+        };
+
+        // Omitted `r` cells with an empty cell between them preserve column positions.
+        let mut held = 0;
+        let sparse = parse_rows(
+            "<worksheet><sheetData><row><c><v>A</v></c><c/><c><v>C</v></c></row></sheetData></worksheet>",
+            &mut held,
+        )
+        .unwrap();
+        assert_eq!(sparse, vec![vec!["A".to_string(), String::new(), "C".to_string()]]);
+
+        // More than MOST_COLUMNS cells omitting `r` must be refused, just like XFE1.
+        let mut many_cells = String::from("<worksheet><sheetData><row>");
+        for _ in 0..=MOST_COLUMNS {
+            many_cells.push_str("<c><v>1</v></c>");
+        }
+        many_cells.push_str("</row></sheetData></worksheet>");
+        let mut held = 0;
+        assert!(parse_rows(&many_cells, &mut held).is_err(), "row past MOST_COLUMNS without r must fail");
+
+        // Writing then clearing XFD1 on every row still charges peak allocated cells against
+        // MOST_CELLS and stops instead of charging 0 across all rows.
+        let mut write_clear = String::from("<worksheet><sheetData>");
+        for _ in 0..200 {
+            write_clear.push_str("<row><c r=\"XFD1\"><v>1</v></c><c r=\"XFD1\"/></row>");
+        }
+        write_clear.push_str("</sheetData></worksheet>");
+        let mut held = 0;
+        let out = parse_rows(&write_clear, &mut held).unwrap();
+        assert!(out.is_empty());
+        assert!(
+            held > MOST_CELLS && held < 200 * MOST_COLUMNS,
+            "cleared XFD rows must charge peak cells and stop at MOST_CELLS, got {held}"
+        );
+
+        // And respect MOST_WORKBOOK_CELLS across sheets.
+        let mut wb = MOST_WORKBOOK_CELLS - MOST_COLUMNS;
+        let out = parse_rows(&write_clear, &mut wb).unwrap();
+        assert!(out.is_empty());
+        assert_eq!(wb, MOST_WORKBOOK_CELLS + MOST_COLUMNS);
+
+        // Pure empty XFD cells never allocate sparse rows at all.
+        let mut empty_xfd = String::from("<worksheet><sheetData>");
+        for _ in 0..2_000 {
+            empty_xfd.push_str("<row><c r=\"XFD1\"/></row>");
+        }
+        empty_xfd.push_str("</sheetData></worksheet>");
+        let mut held = 0;
+        let out = parse_rows(&empty_xfd, &mut held).unwrap();
+        assert!(out.is_empty() && held == 0, "empty XFD cells should not allocate or count: held={held}");
     }
 }

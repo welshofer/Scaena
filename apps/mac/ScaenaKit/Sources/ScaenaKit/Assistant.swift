@@ -420,9 +420,15 @@ public final class Assistant {
                 var aim: [String: JSONValue] = [:]
                 for name in ["state", "into", "at"] { aim[name] = args[name] }
                 target = try session.call("mapAiming", .object(["aim": .object(aim)]))
-                if args["pick"]?.number == 0 { return try stop("pick a place from 1, as they are listed") }
+                var pick: Int?
+                if let raw = args["pick"], raw != .null {
+                    guard let n = raw.number, let whole = Int(exactly: n), whole >= 1 else {
+                        return try stop("pick a place from 1, as they are listed")
+                    }
+                    pick = whole - 1
+                }
                 let show = args["show"]?.string.flatMap(MapShow.init(rawValue:)) ?? .neighborhood
-                ask = MapAsk(place: place, show: show, target: target, pick: args["pick"]?.number.map { Int($0) - 1 })
+                ask = MapAsk(place: place, show: show, target: target, pick: pick)
                 ask.zoom = args["zoom"]?.number
                 ask.list = args["places"]?.bool ?? false
             }

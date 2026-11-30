@@ -177,4 +177,26 @@ private actor Model {
     }
     #expect(refused.first?.error == true && refused.first?.json.contains("no Geoapify key") == true)
     #expect(editor.source == now)
+
+    // Invalid pick values (huge/negative/zero/fractional/non-numeric) are refused cleanly instead
+    // of trapping on Double-to-Int conversion or reaching Geoapify (lift-up 20261130-2 STAB-1).
+    for bad in ["1e30", "-9223372036854775808", "-1", "0", "1.5", "\"2\""] {
+        let badInput = #"{"place": "Springfield", "pick": \#(bad), "state": "cover", "at": [96, 96, 640, 360]}"#
+        let badCall = #"{"type": "tool_use", "id": "t1", "name": "map_fetch", "input": \#(badInput)}"#
+        let badModel = Model([#"{"content": [\#(badCall)], "stop_reason": "tool_use"}"#, done])
+        let guarded = Assistant(editor: editor) { request in await badModel.answer(request) }
+        guarded.mapKey = { "geo-key" }
+        guarded.mapSend = { _ in
+            Issue.record("Geoapify should not be called for invalid pick \(bad)")
+            return GeneratorReply(status: 500, kind: "text/plain", body: Data())
+        }
+        guarded.ask("Pick \(bad).", provider: .anthropic, model: "a-model", key: "sk-test")
+        await guarded.asking?.value
+        let outcome = guarded.entries.compactMap { entry -> Ran? in
+            if case .call(_, _, let ran) = entry.kind { return ran }
+            return nil
+        }.first
+        #expect(outcome?.error == true, "pick \(bad): \(String(describing: outcome))")
+        #expect(outcome?.json.contains("pick a place from 1") == true, "pick \(bad): \(outcome?.json ?? "")")
+    }
 }
