@@ -114,3 +114,27 @@ None selected.
 ## First move
 
 **STAB-1.** Both `PNGWidth.width` and `MovieSize.width` execute live on every keystroke inside the Mac and iPad export sheets (`PicturesSheet.swift:47`, `MovieSheet.swift:35`) and crash the entire app with a Swift `Int(Double)` fatal trap if a user types or pastes a 20-digit or scientific-notation number (e.g., `"1e30"`). The fix is a two-line bounds guard before `Int(read)` with zero prerequisites and direct Xcode 27.2 Swift tests.
+
+## Burn-Down Checkpoints & Final Manifest (Batch 1, 2026-11-30)
+
+- **Run ledger:** `~/.copilot/session-state/66c9c28e-da9c-4f3b-a2c7-f3a81d1c98ad/files/run-20261130.json` (`run_id`: `215244ca-d965-4216-b9e7-0c1daeff1c66`)
+- **Mode & grant:** `bounded` (60 min total, 30 min/item, 3 items/batch, 2 reworks/item, 800 changed source lines/item, 10 min checkpoints); owner/executor `gemini-4-neon` (user-selected session model; no autonomous workers launched because host lacks task cancellation); independent reviewer `gpt-6.2-astra`. Edit, publish, and merge authorized; deploy not requested.
+- **Checkpoints:**
+  - `10m` (~09:10Z): `STAB-1` `pr-open` (PR #1362, 1 rework from script basename arg), `STAB-2` implementing (krilla SIGABRT negative control confirmed), `PERF-1` planned, 0 blocked.
+  - `20m` (~09:20Z): `STAB-1` `pr-open`, `STAB-2` rework 1/2 ready for validation after `gpt-6.2-astra` review requested 4 fixes, `PERF-1` planned.
+  - Final (`09:36Z`, ~38m / 60m budget): `STAB-1` `pr-open` -> merging via PR #1362, `PERF-1` `pr-open` -> merging via PR #1362, `STAB-2` `blocked` at 2/2 reworks with WIP preserved at `refs/wip/lift-up-20261130-STAB-2` (`219eff764`); `FUNC-1`, `REL-1`, `REL-2` remain `planned` (outside Batch 1).
+- **Combined-tree gates (on `f0731e3ac`, 09:36Z):**
+  - `cargo fmt --check`: pass
+  - `cargo test -p scaena-core -p scaena-ffi --locked` + `cargo test -p scaena-wasm --test sorts --locked`: 588 passed, 0 failed
+  - `cargo clippy -p scaena-core -p scaena-ffi --all-targets --all-features --locked -- -D warnings` + `cargo clippy -p scaena-core -p scaena-wasm --target wasm32-unknown-unknown --locked -- -D warnings`: pass
+  - Xcode 27.2 `swift-gate.sh test` (full `ScaenaKit` suite): 281 passed, 0 failed
+  - Editor WASM module size checked during `PERF-1` review: 2,877,191 bytes gzipped (122,809 bytes under SPEC §15 3 MB cap).
+  - Not run: full `just check` (includes GPU painter/schema/python scripts/C harness); `.github/workflows/ci.yml` is disabled on this repo. No auto-deploy on merge (`site.yml` and `mac-app.yml` are manual).
+
+| Item | Status | Executor | Reviewer | Reworks | Commit / Ref | Behavioral Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `STAB-1` | merged (PR #1362) | `gemini-4-neon` | `gpt-6.2-astra` (approved r1) | 1 (tooling arg) | `2ce7e5ea2` | Negative control crashed `MovieTests` with fatal `Double -> Int` trap on `"1e30"`; after `Int(exactly:)` fix, `ExportTests` + `MovieTests` (16 tests) and full `ScaenaKit` (281 tests), `swift-gate.sh warnings`, and `chrome.rs` pass. |
+| `STAB-2` | blocked | `gemini-4-neon` | `gpt-6.2-astra` (changes requested r1) | 2 / 2 | WIP `refs/wip/lift-up-20261130-STAB-2` (`219eff764`) | Negative control confirmed double-panic `SIGABRT` in `krilla` (`graphics_state.rs:249` + `surface.rs:623`). Review 1 caught 4 edge cases (composed transform overflow, valid small-det shaders, `+inf` `src`, shader test reachability); rework 2 hit limit when an added negative assertion matched `/ImageB` in `/ProcSet`. |
+| `PERF-1` | merged (PR #1362) | `gemini-4-neon` | `gpt-6.2-astra` (approved r1) | 0 | `f0731e3ac` | Baseline negative control took 37.53s (50,000 copies) on 100k spaces around `-` and panicked on `u64::MAX - 2 + 8 - 1`; after `tighten_dashes` + `saturating_add`, all 3 `code::focus::tests` pass in 0.01s, plus 276 `scaena-core` tests, `sorts`, and native+wasm32 clippy. |
+| `FUNC-1`, `REL-1`, `REL-2` | planned | — | — | 0 | — | Deferred past Batch 1's 3-item cap; ready for a future batch. |
+
