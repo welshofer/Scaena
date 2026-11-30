@@ -70,9 +70,10 @@ import Testing
 /// A PNG's width read as the browser's Export… field reads it, and the PNG made at it: a whole
 /// number from 1 to 8192 pixels, the height keeping the canvas's aspect (lift-up 20261031 FUNC-2).
 @Test func aPNGIsMadeAtTheWidthItsSheetAsks() async throws {
-    #expect(PNGWidth.width("1280") == 1280 && PNGWidth.width(" 640 ") == 640 && PNGWidth.width("1") == 1)
+    #expect(PNGWidth.width("1280") == 1280 && PNGWidth.width(" 640 ") == 640 && PNGWidth.width("1") == 1 && PNGWidth.width("8192") == 8192)
     #expect(PNGWidth.width("0") == nil && PNGWidth.width("8193") == nil)
     #expect(PNGWidth.width("12.5") == nil && PNGWidth.width("wide") == nil)
+    #expect(PNGWidth.width("1e30") == nil && PNGWidth.width("-1e30") == nil && PNGWidth.width("99999999999999999999") == nil && PNGWidth.width("1e308") == nil)
     let made = PNGWidth.pixels(width: 640, canvas: CGSize(width: 1920, height: 1080))
     #expect(made.width == 640 && made.height == 360, "\(made)")
     let session = try ScaenaSession(directory: b1)

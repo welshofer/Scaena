@@ -105,8 +105,8 @@ public enum MovieSize {
 
     /// What was typed as a width: a whole number of pixels within `widths`; none for any other.
     public static func width(_ typed: String) -> Int? {
-        guard let read = FieldNumber.read(typed), read == read.rounded(), widths.contains(Int(read)) else { return nil }
-        return Int(read)
+        guard let read = FieldNumber.read(typed), let pixels = Int(exactly: read), widths.contains(pixels) else { return nil }
+        return pixels
     }
 
     /// The pixels a movie `width` wide of a canvas `canvas` is, as H.264 writes it: the width made
