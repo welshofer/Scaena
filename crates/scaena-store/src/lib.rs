@@ -436,8 +436,11 @@ fn unzip_from(reader: impl Read + std::io::Seek, path: &Path) -> Result<BTreeMap
     unzip_within(reader, path, UNZIPPED)
 }
 
-/// [`unzip_from`], within `most`: each file read no further than one byte past what one may
-/// hold, and its room kept by what it may hold, not by what its header claims.
+/// [`unzip_from`], within `most`: each file read no further than one byte past what it and the
+/// bundle may hold, allocated only as bytes unpack and compacted once read, never from what its
+/// header claims (lift-up 20261129 SEC-1). The first limit crossed refuses it — per-file when the
+/// two tie, as `ooxml::Package::text` does — so a file past what remains of the bundle is never
+/// read on to the per-file bound.
 fn unzip_within(
     reader: impl Read + std::io::Seek,
     path: &Path,
@@ -451,26 +454,45 @@ fn unzip_within(
     }
     let mut out = BTreeMap::new();
     let mut total = 0u64;
+    let mut chunk = [0u8; 8192];
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(zip_error)?;
         if entry.is_dir() {
             continue;
         }
         let name = normal(entry.name())?;
-        let room = entry.size().min(most.entry).min(most.total - total);
-        let mut bytes = Vec::with_capacity(usize::try_from(room).unwrap_or(0));
-        (&mut entry).take(most.entry + 1).read_to_end(&mut bytes)?;
-        let read = bytes.len() as u64;
-        if read > most.entry {
-            return Err(too_large(format!(
-                "`{name}` unpacks past {} bytes, more than a file in a bundle may",
-                most.entry
-            )));
+        let limit = most.entry.min(most.total - total);
+        let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut bytes = Vec::new();
+        loop {
+            let want = (limit - bytes.len() as u64).saturating_add(1).min(chunk.len() as u64) as usize;
+            let n = match entry.read(&mut chunk[..want]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let next = bytes.len() as u64 + n as u64;
+            if next > limit {
+                if next > most.entry {
+                    return Err(too_large(format!(
+                        "`{name}` unpacks past {} bytes, more than a file in a bundle may",
+                        most.entry
+                    )));
+                }
+                return Err(too_large(format!("unpacks past {} bytes, more than a bundle may", most.total)));
+            }
+            let next = usize::try_from(next).map_err(|_| {
+                too_large(format!("`{name}` unpacks past {} bytes, more than a file in a bundle may", most.entry))
+            })?;
+            if next > bytes.capacity() {
+                let grow = bytes.capacity().saturating_mul(2).max(next).max(64).min(cap);
+                bytes.reserve_exact(grow - bytes.len());
+            }
+            bytes.extend_from_slice(&chunk[..n]);
         }
-        total += read;
-        if total > most.total {
-            return Err(too_large(format!("unpacks past {} bytes, more than a bundle may", most.total)));
-        }
+        bytes.shrink_to_fit();
+        total += bytes.len() as u64;
         out.insert(name, bytes);
     }
     Ok(out)
@@ -704,13 +726,98 @@ mod tests {
         let refused = within(&zipped(&[("a", vec![1; 800]), ("b", vec![2; 800])])).unwrap_err();
         assert!(refused.contains("unpacks past 1500 bytes, more than a bundle may"), "{refused}");
         // A header that claims some 4 GB for ten bytes: read whole, in the room ten bytes need at
-        // most, never the room it claims.
+        // most, never the room it claims, and never the entry's bound (lift-up 20261129 SEC-1).
         let mut forged = zipped(&[("a", vec![7; 10])]);
         let central = forged.windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
         forged[central + 24..central + 28].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
         let read = within(&forged).unwrap();
         assert_eq!(read["a"], vec![7; 10]);
-        assert!(read["a"].capacity() <= 1000, "room kept by the header's claim: {}", read["a"].capacity());
+        assert!(read["a"].capacity() <= 64, "room kept by the header's claim: {}", read["a"].capacity());
+        // Twenty empty entries each claiming 1 MB keep no allocation at all, so forging 256 MB on
+        // many empty entries under UNZIPPED never multiplies the entry bound past the total bound.
+        let names: Vec<String> = (0..20).map(|i| format!("data/{i}.csv")).collect();
+        let pairs: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (n.as_str(), vec![])).collect();
+        let mut many_forged = zipped(&pairs);
+        let mut pos = 0;
+        while let Some(off) = many_forged[pos..].windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]) {
+            let at = pos + off;
+            many_forged[at + 24..at + 28].copy_from_slice(&(1u32 << 20).to_le_bytes());
+            pos = at + 4;
+        }
+        let empty_most = Unzipped { entries: 20, entry: 1 << 20, total: 2 << 20 };
+        let unpacked = unzip_within(std::io::Cursor::new(&many_forged), Path::new("sent.scaena"), empty_most).unwrap();
+        assert_eq!(unpacked.len(), 20);
+        for (name, bytes) in &unpacked {
+            assert!(bytes.is_empty() && bytes.capacity() == 0, "{name}: capacity {}", bytes.capacity());
+        }
+        // The same under production UNZIPPED (256 MiB entry cap) with 256 MiB forged headers.
+        let mut pos = 0;
+        while let Some(off) = many_forged[pos..].windows(4).position(|w| w == [0x50, 0x4b, 0x01, 0x02]) {
+            let at = pos + off;
+            many_forged[at + 24..at + 28].copy_from_slice(&(UNZIPPED.entry as u32).to_le_bytes());
+            pos = at + 4;
+        }
+        let unpacked = unzip_within(std::io::Cursor::new(&many_forged), Path::new("sent.scaena"), UNZIPPED).unwrap();
+        assert!(unpacked.values().all(|b| b.is_empty() && b.capacity() == 0));
+        // Exact bounds succeed, including an empty entry once the total budget is reached, and an
+        // entry past the remaining total stops after reading one byte past what remains rather
+        // than reading up to the per-entry cap.
+        let exact = within(&zipped(&[("a", vec![1; 1000]), ("b", vec![2; 500]), ("c", vec![])])).unwrap();
+        assert_eq!((exact["a"].len(), exact["b"].len(), exact["c"].len()), (1000, 500, 0));
+        assert!(exact["a"].capacity() <= 1000 && exact["b"].capacity() <= 500 && exact["c"].capacity() == 0);
+        let over_at_zero = within(&zipped(&[("a", vec![1; 1000]), ("b", vec![2; 500]), ("c", vec![3])])).unwrap_err();
+        assert!(over_at_zero.contains("unpacks past 1500 bytes, more than a bundle may"), "{over_at_zero}");
+
+        // Stored (uncompressed) entries let a counting reader verify that unpacking stops at
+        // remaining-total + 1 rather than reading the whole 50 KB second entry.
+        let mut stored = Vec::new();
+        {
+            use std::io::Write as _;
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut stored));
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            w.start_file("a", opts).unwrap();
+            w.write_all(&vec![1; 1400]).unwrap();
+            w.start_file("b", opts).unwrap();
+            w.write_all(&vec![2; 50_000]).unwrap();
+            w.finish().unwrap();
+        }
+        struct Counting<R> {
+            inner: R,
+            read: usize,
+        }
+        impl<R: Read> Read for Counting<R> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.read += n;
+                Ok(n)
+            }
+        }
+        impl<R: std::io::Seek> std::io::Seek for Counting<R> {
+            fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+        let mut counting = Counting { inner: std::io::Cursor::new(&stored), read: 0 };
+        let tight = Unzipped { entries: 3, entry: 100_000, total: 1500 };
+        let err = unzip_within(&mut counting, Path::new("sent.scaena"), tight).unwrap_err().to_string();
+        assert!(err.contains("unpacks past 1500 bytes, more than a bundle may"), "{err}");
+        assert!(counting.read < 10_000, "read past the remaining total budget: {} bytes", counting.read);
+        // First limit crossed wins; per-file wins a tie: 500 left with a 1000-byte entry limit
+        // and a 1001-byte file reports bundle overflow; 1000 left reports file overflow.
+        let both = within(&zipped(&[("a", vec![1; 1000]), ("b", vec![2; 1001])])).unwrap_err();
+        assert!(both.contains("unpacks past 1500 bytes, more than a bundle may"), "{both}");
+        let tie = within(&zipped(&[("a", vec![1; 500]), ("b", vec![2; 1001])])).unwrap_err();
+        assert!(tie.contains("`b` unpacks past 1000 bytes, more than a file in a bundle may"), "{tie}");
+        // Retained capacity across entries stays bounded by the total budget, never doubled past it.
+        let pair_most = Unzipped { entries: 4, entry: 16_386, total: 16_386 };
+        let pair = unzip_within(
+            std::io::Cursor::new(&zipped(&[("a", vec![1; 8193]), ("b", vec![2; 8193])])),
+            Path::new("sent.scaena"),
+            pair_most,
+        )
+        .unwrap();
+        let retained: usize = pair.values().map(Vec::capacity).sum();
+        assert!(retained <= pair_most.total as usize, "retained capacity {retained} > {}", pair_most.total);
     }
 
     /// The bounds every zip bundle opens within reach the browser's, the Mac's, and the CLI's
