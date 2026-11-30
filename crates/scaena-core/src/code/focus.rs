@@ -31,12 +31,35 @@ pub fn value(spans: &[(u64, u64)]) -> Value {
 /// `spans` said in the gutter's numbers, the first line numbered `start`: runs with an en dash,
 /// apart by commas, "2–4, 7". Empty where there are none.
 pub fn said(spans: &[(u64, u64)], start: u64) -> String {
-    let number = |line: u64| line + start.max(1) - 1;
+    let offset = start.max(1) - 1;
+    let number = |line: u64| line.saturating_add(offset);
     let each = spans.iter().map(|&(a, b)| match a == b {
         true => number(a).to_string(),
         false => format!("{}–{}", number(a), number(b)),
     });
     each.collect::<Vec<_>>().join(", ")
+}
+
+/// Removes every run of ASCII spaces immediately before or after `-` in one linear pass
+/// (lift-up 20261130 PERF-1).
+fn tighten_dashes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut after_dash = false;
+    for ch in s.chars() {
+        if ch == '-' {
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push('-');
+            after_dash = true;
+        } else if ch == ' ' && after_dash {
+            continue;
+        } else {
+            after_dash = false;
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// The spans `words` names in the gutter's numbers, the first of `lines` lines numbered `start`:
@@ -45,11 +68,9 @@ pub fn said(spans: &[(u64, u64)], start: u64) -> String {
 /// sentence, the first that is not a line the text has or runs backward.
 pub fn read(words: &str, start: u64, lines: u64) -> Result<Vec<(u64, u64)>, String> {
     let start = start.max(1);
-    let (first, last) = (start, start + lines.max(1) - 1);
-    let mut spaced = words.replace(" to ", "-").replace(['–', '—'], "-");
-    while spaced.contains(" -") || spaced.contains("- ") {
-        spaced = spaced.replace(" -", "-").replace("- ", "-");
-    }
+    let offset = start - 1;
+    let (first, last) = (start, start.saturating_add(lines.max(1) - 1));
+    let spaced = tighten_dashes(&words.replace(" to ", "-").replace(['–', '—'], "-"));
     let mut out = Vec::new();
     for item in spaced.split([',', ';', ' ', '\t', '\n']).map(str::trim).filter(|w| !w.is_empty()) {
         let number = |w: &str| -> Result<u64, String> {
@@ -65,7 +86,7 @@ pub fn read(words: &str, start: u64, lines: u64) -> Result<Vec<(u64, u64)>, Stri
             None => (number(item)?, number(item)?),
         };
         if a > b {
-            let (a, b) = (a + start - 1, b + start - 1);
+            let (a, b) = (a.saturating_add(offset), b.saturating_add(offset));
             return Err(format!("{a}–{b} runs backward: write {b}–{a}"));
         }
         out.push((a, b));
@@ -100,5 +121,24 @@ mod tests {
         assert_eq!(read("1", 10, 8), Err("The code has no line 1: its lines are 10 to 17".into()));
         assert_eq!(read("4–2", 1, 8), Err("4–2 runs backward: write 2–4".into()));
         assert!(read("two", 1, 8).unwrap_err().contains("is not a line"));
+    }
+
+    #[test]
+    fn a_focus_with_many_spaces_around_a_dash_and_large_start_numbers_stays_linear_and_safe() {
+        let gap = " ".repeat(50_000);
+        let wide = format!("2{gap}-{gap}4, 7");
+        assert_eq!(read(&wide, 1, 8), Ok(vec![(2, 4), (7, 7)]));
+        assert_eq!(read("1   to   3,  5  –  6", 1, 8), Ok(vec![(1, 3), (5, 6)]));
+        assert!(read("  -  -  ", 1, 8).is_err());
+        assert!(read("1\t-\t2", 1, 8).is_err());
+
+        let top = u64::MAX;
+        assert_eq!(read(&format!("{}-{top}", top - 2), top - 2, 8), Ok(vec![(1, 3)]));
+        assert_eq!(
+            read(&format!("{top}-{}", top - 2), top - 2, 8),
+            Err(format!("{top}–{} runs backward: write {}–{top}", top - 2, top - 2))
+        );
+        assert_eq!(said(&[(1, 3)], top - 2), format!("{}–{top}", top - 2));
+        assert_eq!(said(&[(top, top)], 1), top.to_string());
     }
 }
