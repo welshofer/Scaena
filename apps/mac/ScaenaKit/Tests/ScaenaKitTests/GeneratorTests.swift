@@ -724,6 +724,8 @@ private actor Once {
     #expect(Brief.minutes(typed: "20") == 20)
     #expect(Brief.minutes(typed: " 12.6 ") == 13)
     #expect(Brief.minutes(typed: "900") == 600, "held to 600")
+    #expect(Brief.minutes(typed: "1e30") == 600 && Brief.minutes(typed: "99999999999999999999") == 600 && Brief.minutes(typed: "1e308") == 600)
+    #expect(Brief.minutes(typed: "-1e30") == nil && Brief.minutes(typed: "-1e308") == nil)
     #expect(Brief.minutes(typed: "") == nil)
     #expect(Brief.minutes(typed: "0") == nil)
     #expect(Brief.minutes(typed: "soon") == nil)

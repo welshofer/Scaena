@@ -80,8 +80,9 @@ public struct Brief: Encodable, Sendable {
     public static func minutes(typed: String) -> Int? {
         let text = typed.trimmingCharacters(in: .whitespaces)
         guard let n = Double(text), n.isFinite else { return nil }
-        let whole = Int(n.rounded())
-        return whole >= 1 ? min(whole, 600) : nil
+        let rounded = n.rounded()
+        guard rounded >= 1 else { return nil }
+        return rounded >= 600 ? 600 : Int(rounded)
     }
 
     /// The length the brief asks: the one shown, unless the person chose none and gave minutes,
