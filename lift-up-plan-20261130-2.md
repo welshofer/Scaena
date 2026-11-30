@@ -113,3 +113,25 @@ None selected.
 ## First move
 
 **STAB-1.** Both `Assistant.swift:425` (`map_fetch` `pick`) and `Generator.swift:83` (`Brief.minutes(typed:)`) execute unchecked `Int(Double)` conversions on untrusted LLM arguments or live keystrokes, crashing the Mac and iPad apps with a fatal Swift trap on `"1e30"`, `"-1e30"`, or `-9223372036854775808`. Zero prerequisites and direct Xcode 27.2 Swift tests.
+
+## Burn-Down Checkpoints & Final Manifest (Batch 1, 2026-11-30)
+
+- **Run ledger:** `~/.copilot/session-state/66c9c28e-da9c-4f3b-a2c7-f3a81d1c98ad/files/run-20261130-2.json` (`run_id`: `c980adcd-b64b-4a04-8abb-867e979606f2`)
+- **Mode & grant:** `bounded` (60 min total, 30 min/item, 3 items/batch, 2 reworks/item, 800 changed source lines/item, 10 min checkpoints); owner/executor `gemini-4-neon` (user-selected session model; no autonomous workers launched because host lacks task cancellation); independent reviewer `gpt-6.2-astra`. Edit, publish, and merge authorized; deploy not requested.
+- **Checkpoints:**
+  - `10m` (~09:50Z): `STAB-1` `pr-open` (0 reworks), `PERF-1` `pr-open` (0 reworks), `SEC-1` prechecked and validating on PR #1363, 0 blocked.
+  - Final (`09:57Z`, ~15m / 60m budget): all 3 Batch 1 items (`STAB-1`, `PERF-1`, `SEC-1`) approved on first review (0 reworks each), `pr-open` -> merging via PR #1363; `PERF-2`, `FUNC-1`, `STAB-2` remain `planned` (outside Batch 1).
+- **Combined-tree gates (on `2a9ab5cf9`, 09:57Z):**
+  - `cargo fmt --check`: pass
+  - `cargo test -p scaena-chat -p scaena-sources -p scaena-ffi --locked` + `cargo test -p scaena-wasm --test sorts --locked`: 150 passed, 0 failed
+  - `cargo clippy -p scaena-chat -p scaena-sources -p scaena-ffi --all-targets --all-features --locked -- -D warnings` + `cargo clippy -p scaena-sources -p scaena-wasm --target wasm32-unknown-unknown --locked -- -D warnings`: pass
+  - Xcode 27.2 `swift-gate.sh test` (full `ScaenaKit` suite): 281 passed, 0 failed
+  - Not run: full `just check`; `.github/workflows/ci.yml` is disabled on this repo. No auto-deploy on merge (`site.yml` and `mac-app.yml` are manual).
+
+| Item | Status | Executor | Reviewer | Reworks | Commit | Behavioral Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `STAB-1` | merged (PR #1363) | `gemini-4-neon` | `gpt-6.2-astra` (approved r1) | 0 | `148da24f5` | Negative controls crashed both `GeneratorTests` (`Brief.minutes(typed: "1e30")`) and `MapTests` (`map_fetch` `pick: 1e30`) with fatal `Double -> Int` traps; after fix, both pass plus full `ScaenaKit` (281 tests), zero Swift warnings, and `chrome.rs`. |
+| `PERF-1` | merged (PR #1363) | `gemini-4-neon` | `gpt-6.2-astra` (approved r1) | 0 | `1d6d97df7` | 15,000-event Gemini SSE test dropped from 0.51s to 0.04s (~12.7× faster) with exact whole-vs-chunked parity; all 25 `scaena-chat` tests and `--all-features` clippy pass. |
+| `SEC-1` | merged (PR #1363) | `gemini-4-neon` | `gpt-6.2-astra` (approved r1) | 0 | `2a9ab5cf9` | Negative control confirmed omitted-`r` rows bypassed `MOST_COLUMNS` (exit 101); after fix, omitted-`r` past `XFD` fails, empty `XFD` allocates nothing, write-then-clear `XFD` stops at `MOST_CELLS`/`MOST_WORKBOOK_CELLS`, and all 48 `scaena-sources` tests + native & `wasm32` clippy pass. |
+| `PERF-2`, `FUNC-1`, `STAB-2` | planned | — | — | 0 | — | Deferred past Batch 1's 3-item cap; ready for a future batch. |
+
