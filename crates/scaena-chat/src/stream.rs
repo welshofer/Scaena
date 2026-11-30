@@ -109,13 +109,22 @@ impl Stream {
     /// Read `chunk`, the next piece of the body: the words of the answer it completes, which a
     /// panel appends to what the model has said so far. A piece may end mid-line, or mid-event.
     pub fn feed(&mut self, chunk: &str) -> String {
-        self.pending.push_str(chunk);
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.push_str(chunk);
         let mut said = String::new();
-        while let Some(end) = self.pending.find('\n') {
-            let line = self.pending[..end].trim_end_matches('\r').to_string();
-            self.pending.drain(..=end);
-            said.push_str(&self.line(&line));
+        let mut at = 0;
+        while let Some(rel) = pending[at..].find('\n') {
+            let end = at + rel;
+            let line = pending[at..end].trim_end_matches('\r');
+            at = end + 1;
+            said.push_str(&self.line(line));
         }
+        if at == pending.len() {
+            pending.clear();
+        } else if at > 0 {
+            pending.drain(..at);
+        }
+        self.pending = pending;
         said
     }
 
@@ -313,8 +322,11 @@ impl Stream {
                 (Some(text), Some(last)) if last.get("text").is_some() && part.get("thoughtSignature").is_none() => {
                     let alike = (last.get("thought").and_then(Value::as_bool) == Some(true)) == thought;
                     if alike {
-                        let had = last.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
-                        last["text"] = json!(had + text);
+                        if let Some(Value::String(had)) = last.get_mut("text") {
+                            had.push_str(text);
+                        } else {
+                            last["text"] = json!(text);
+                        }
                         true
                     } else {
                         false
@@ -444,5 +456,42 @@ mod tests {
         let last = huge.replace("4000000000", &(MOST_BLOCKS - 1).to_string());
         let answer = assembled(Provider::Anthropic, &last);
         assert_eq!(answer["content"].as_array().map(Vec::len), Some(MOST_BLOCKS), "{answer}");
+    }
+
+    /// Feeding a large Gemini SSE stream whole or in split chunks keeps linear time and matches
+    /// chunk-for-chunk, including `\r\n`, multi-byte UTF-8, and trailing partial lines
+    /// (lift-up 20261130-2 PERF-1).
+    #[test]
+    fn a_large_gemini_stream_assembles_linearly_and_matches_chunked_delivery() {
+        let count = 15_000;
+        let event = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hé\"}]}}]}\r\n\r\n";
+        let mut body = String::with_capacity(event.len() * count + 128);
+        for _ in 0..count {
+            body.push_str(event);
+        }
+        body.push_str(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}]}",
+        );
+
+        let whole = assembled(Provider::Gemini, &body);
+        let expected = format!("{}!", "hé".repeat(count));
+        assert_eq!(whole["candidates"][0]["content"]["parts"], json!([{ "text": expected }]));
+        assert_eq!(whole["candidates"][0]["finishReason"], "STOP");
+
+        // Feed in uneven chunks splitting mid-line and mid-\r\n (keeping valid UTF-8 boundaries).
+        let mut split = Stream::new(Provider::Gemini);
+        let mut said = String::new();
+        let mut at = 0;
+        while at < body.len() {
+            let mut next = (at + 137).min(body.len());
+            while next < body.len() && !body.is_char_boundary(next) {
+                next += 1;
+            }
+            said.push_str(&split.feed(&body[at..next]));
+            at = next;
+        }
+        let finished = split.finish();
+        assert_eq!(finished, whole);
+        assert_eq!(said, "hé".repeat(count));
     }
 }
