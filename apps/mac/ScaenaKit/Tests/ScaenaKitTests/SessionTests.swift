@@ -104,3 +104,24 @@ import Testing
     let said = try #require(DeckEditor.said(ofSave: left.summary))
     #expect(said.hasPrefix("This bundle's history was written by a newer Scaena"), "\(said)")
 }
+
+@Test func storyPaceAndPixelsRejectOutOfRangeInputs() throws {
+    let story = try JSONDecoder().decode(
+        ScaenaSession.Slot.Story.self,
+        from: Data(#"{"claim":"Revenue doubled","before":0,"slot":"for a 12-minute slot"}"#.utf8)
+    )
+    #expect(story.pace(elapsed: 0) == "On plan, for a 12-minute slot")
+    #expect(story.pace(elapsed: 80) == "1:20 behind, for a 12-minute slot")
+    #expect(story.pace(elapsed: -45) == "0:45 ahead, for a 12-minute slot")
+    #expect(story.pace(elapsed: .nan) == "On plan, for a 12-minute slot")
+    #expect(story.pace(elapsed: .infinity) == "On plan, for a 12-minute slot")
+    #expect(story.pace(elapsed: -.infinity) == "On plan, for a 12-minute slot")
+    let maxLabel = String(format: "%ld:%02ld", Int.max / 60, Int.max % 60)
+    #expect(story.pace(elapsed: 1e30) == "\(maxLabel) behind, for a 12-minute slot")
+    #expect(story.pace(elapsed: -9_223_372_036_854_775_808.0) == "\(maxLabel) ahead, for a 12-minute slot")
+
+    let session = try ScaenaSession(directory: b1)
+    #expect(throws: ScaenaError.self) { try session.pixels("cover", width: -1) }
+    #expect(throws: ScaenaError.self) { try session.pixels("cover", width: Int(UInt32.max) + 1) }
+}
+

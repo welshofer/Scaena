@@ -216,11 +216,13 @@ public final class ScaenaSession {
             /// view says it: `On plan` within a few seconds of it, else `1:20 behind` or `0:45 ahead`;
             /// then the brief's slot, where it asks minutes: `On plan, for a 12-minute slot`.
             public func pace(elapsed: TimeInterval) -> String {
-                let off = Int((elapsed - before).rounded())
                 let given = slot.map { ", \($0)" } ?? ""
-                if abs(off) < 5 { return "On plan" + given }
-                let s = abs(off)
-                return String(format: "%ld:%02ld %@", s / 60, s % 60, off > 0 ? "behind" : "ahead") + given
+                let delta = elapsed - before
+                guard delta.isFinite else { return "On plan" + given }
+                let rounded = delta.rounded()
+                if abs(rounded) < 5 { return "On plan" + given }
+                let s = Int(exactly: abs(rounded)) ?? Int.max
+                return String(format: "%ld:%02ld %@", s / 60, s % 60, rounded > 0 ? "behind" : "ahead") + given
             }
         }
     }
@@ -255,8 +257,11 @@ public final class ScaenaSession {
 
     /// `state` at `ms` (infinity: at rest), painted by the CPU painter `width` pixels wide.
     public func pixels(_ state: String, at ms: Double = .infinity, width: Int) throws -> Pixels {
+        guard let wide = UInt32(exactly: width) else {
+            throw ScaenaError(message: "\(width) px is not a width this painter can make")
+        }
         var error: UnsafeMutablePointer<CChar>?
-        let painted = scaena_pixels(handle, state, ms, UInt32(width), &error)
+        let painted = scaena_pixels(handle, state, ms, wide, &error)
         let rgba = try Self.take(painted.bytes, error)
         return Pixels(rgba: rgba, width: Int(painted.width), height: Int(painted.height))
     }
