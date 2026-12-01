@@ -6,7 +6,7 @@
 use crate::data::{ColumnType, Datum, Table};
 use crate::expr::{self, Expr, Type};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Why a step did not run: which step, where in it (keys from the step down), what is
 /// wrong, and whether the step is malformed (E106) or reads its table wrongly (E103).
@@ -431,13 +431,34 @@ fn compute<'d>(op: &str, values: impl Iterator<Item = &'d Datum>, rows: usize, a
         "count" if all => Datum::Number(rows as f64),
         "count" => Datum::Number(present.len() as f64),
         "distinct" => {
-            let mut seen: Vec<&Datum> = Vec::new();
+            #[derive(PartialEq, Eq, Hash)]
+            enum Key<'a> {
+                Number(u64),
+                Text(&'a str),
+                Bool(bool),
+                Date(i64),
+            }
+            let mut seen: HashSet<Key<'_>> = HashSet::new();
+            let mut nans = 0usize;
             for v in &present {
-                if !seen.contains(v) {
-                    seen.push(v);
+                match v {
+                    Datum::Number(n) if n.is_nan() => nans += 1,
+                    Datum::Number(n) => {
+                        seen.insert(Key::Number(if *n == 0.0 { 0.0_f64.to_bits() } else { n.to_bits() }));
+                    }
+                    Datum::Text(t) => {
+                        seen.insert(Key::Text(t.as_str()));
+                    }
+                    Datum::Bool(b) => {
+                        seen.insert(Key::Bool(*b));
+                    }
+                    Datum::Date(d) => {
+                        seen.insert(Key::Date(d.0));
+                    }
+                    Datum::Null => {}
                 }
             }
-            Datum::Number(seen.len() as f64)
+            Datum::Number((seen.len() + nans) as f64)
         }
         "sum" => some(numbers().fold(0.0, |a, b| a + b)),
         "mean" if present.is_empty() => Datum::Null,
@@ -577,5 +598,33 @@ mod tests {
         assert!(err(json!([{ "filter": "true", "limit": 3 }])).message.contains("names one of"));
         assert!(err(json!([{ "limit": 3, "groupby": "x" }])).message.contains("takes nothing else"));
         assert!(err(json!([{ "fold": ["region", "year"] }])).message.contains("one type"));
+    }
+
+    #[test]
+    fn distinct_aggregation_runs_in_linear_time_and_preserves_equality() {
+        let count = 20_000;
+        let big = Table {
+            columns: vec!["id".into()],
+            types: vec![ColumnType::String],
+            rows: (0..count).map(|i| vec![Datum::Text(format!("row-{i}"))]).collect(),
+        };
+        let out = apply(big, json!([{ "aggregate": { "n": "distinct(id)" } }]).as_array().unwrap()).unwrap();
+        assert_eq!(out.rows, vec![vec![Datum::Number(count as f64)]]);
+
+        // -0.0 and +0.0 count as one value (matching PartialEq), Null is skipped, and duplicates collapse.
+        let mixed = Table {
+            columns: vec!["x".into()],
+            types: vec![ColumnType::Number],
+            rows: vec![
+                vec![Datum::Number(-0.0)],
+                vec![Datum::Number(0.0)],
+                vec![Datum::Number(1.5)],
+                vec![Datum::Number(1.5)],
+                vec![Datum::Null],
+                vec![Datum::Number(2.0)],
+            ],
+        };
+        let out = apply(mixed, json!([{ "aggregate": { "n": "distinct(x)" } }]).as_array().unwrap()).unwrap();
+        assert_eq!(out.rows, vec![vec![Datum::Number(3.0)]]);
     }
 }
