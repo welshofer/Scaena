@@ -89,3 +89,20 @@ None selected.
 ## First move
 
 **STAB-1.** Fix `RemoteTimer.reads(at:)` float-to-Int trap and `NWConnection.send(frame:)` `UInt32` length guard in `apps/mac/ScaenaKit/Sources/ScaenaRemote/Remote.swift`.
+
+---
+
+## Burn-Down Manifest (Batch 1)
+
+- **Ledger:** `<session_files>/run-20261201-9.json` (`run_id`: `476d92f1-a5e7-44dd-a377-0f4a038c04f2`)
+- **Mode:** Owner-driven bounded batch (host lacks task cancellation; no autonomous implementation workers dispatched).
+- **Models:** Owner/executor `gemini-4-neon`; independent code reviewer `gpt-6.2-astra` (verified distinct from executor on every item).
+- **Pull request:** [#1372](https://github.com/welshofer/Scaena/pull/1372)
+- **Disclosures:** Full `just check` not run and `.github/workflows/ci.yml` disabled; no auto-deploy on merge. Native Xcode 27.2 Swift Testing (`swift-gate.sh`) + zero compiler warnings across all 8 touched Swift files + `cargo test -p scaena-ffi --test chrome --locked` verified on combined tree.
+
+| Item | State | Reworks | Executor → Reviewer | Commit | Summary & Evidence |
+|---|---|---:|---|---|---|
+| `STAB-1` | `pr-open` → merging | 1 | `gemini-4-neon` → `gpt-6.2-astra` | `69e62ac6b` | Guarded `RemoteTimer.reads(at:)` against non-finite/huge `elapsed`; added `Sealed.canFrame` pre-seal check (preserving nonce sync) and `NWConnection.frameHeader` + `cancel()` fallback. Negative control trapped natively; native Swift tests + 0 warnings green. |
+| `STAB-2` | `pr-open` → merging | 0 | `gemini-4-neon` → `gpt-6.2-astra` | `76df6694a` | Guarded `Slot.Story.pace(elapsed:)` against non-finite deltas & `abs(Int.min)`; guarded `ScaenaSession.pixels(_:at:width:)` with `UInt32(exactly:)` throwing `ScaenaError`. Negative control trapped natively; native Swift tests + 0 warnings green. |
+| `STAB-3` | `pr-open` → merging | 1 | `gemini-4-neon` → `gpt-6.2-astra` | `ccb434af1` | Hardened `PictureSize.fitted` (exact 128-bit integer scaling, preserves zero-height fitting and never enlarges shorter side near `Int.max`) and `MovieSize.pixels(width:canvas:)` (non-finite guards + ratio fallback for `1e308` square canvases). Negative controls trapped natively; native Swift tests + 0 warnings green. |
+
