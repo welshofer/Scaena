@@ -99,3 +99,24 @@ None selected.
 ## First move
 
 **STAB-1.** Route `svg.rs` `Op::Stroke` dashes through `scaena_core::displaylist::dashes` and guard `Cx::shader` against `scaena_paint::MAX_PIXELS`, fixing both renderer parity and unbounded SVG shader allocation.
+
+---
+
+## Burn-Down Execution — Batch 1 (2026-12-01)
+
+- **Run ID:** `99bb202a-4c9c-4fe6-a3d4-5e9c2ca46c49`
+- **Owner / executor:** `gemini-4-neon` (owner-driven bounded batch; host lacks task cancellation for autonomous implementation workers).
+- **Independent reviewer:** `gpt-6.2-astra` (`task(agent_type="code-review")`, distinct from executor).
+- **Pull request:** [#1368](https://github.com/welshofer/Scaena/pull/1368)
+- **Deployment:** None (library crates only; no auto-deploy on merge).
+- **Combined-tree gates:** `cargo test -p scaena-export --lib --locked` (20 passed), `cargo test -p scaena-paint --lib --locked` (24 passed), `cargo test -p scaena-pixels --lib --locked` (49 passed, 3 ignored), `cargo test -p scaena-wasm --test sorts --locked` (2 passed), `cargo clippy -p scaena-export -p scaena-paint -p scaena-pixels --all-targets --all-features --locked -- -D warnings`, `cargo clippy -p scaena-pixels -p scaena-paint --target wasm32-unknown-unknown --locked -- -D warnings`, `cargo fmt --check`. Full workspace `just check` not run; `.github/workflows/ci.yml` is disabled on this repository.
+
+### Item Manifest
+
+| Item | State | Executor | Reviewer | Reworks | Commit | Acceptance Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `STAB-1` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `92a5c315a` | Negative control emitted `stroke-dasharray="0.01 0.01"` on width 4.0; fix routes dashes through `displaylist::dashes`, rejects `scale <= 0.0`, and caps SVG shaders at `MAX_PIXELS`; `svg::tests` (5/5) green. |
+| `STAB-2` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 1/2 | `7be7689ea` | Negative control panicked at `video.rs:539:21: attempt to add with overflow`; rework 1/2 clamped chapter timestamps to FFmpeg's signed `i64::MAX - 1..=i64::MAX` (verified with `ffprobe`); `video::tests` (11/11) green. |
+| `STAB-3` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `9915efb25` | Negative controls emitted `exposure: 1200` (failing `Adjust::named`) and panicked at `diff.rs:124:70: attempt to multiply with overflow`; fix clamps `Adjust::lerp` to `[-1000, 1000]` and uses `checked_mul` in `diff::analyze`; `adjust::tests` (8/8) & `diff::tests` (6/6) green. |
+| `STAB-4` | `planned` | — | — | 0/2 | — | Not scheduled in Batch 1 (`jpeg::Decoder::frame` `wasm32` `u64` cast). |
+
