@@ -114,33 +114,25 @@ pub fn tick_step(start: f64, stop: f64, count: usize) -> f64 {
 /// `[lo, hi]` widened to round values at the tick step (d3's `nice`), each side only
 /// when `widen` says so: a bound the author set stays.
 pub fn nice(mut lo: f64, mut hi: f64, count: usize, widen: [bool; 2]) -> (f64, f64) {
-    // Also no range when either end is NaN.
-    if lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) || count == 0 {
+    // Also no range when either end is NaN, non-finite, or the span overflows f64.
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi || count == 0 || !(hi - lo).is_finite() {
         return (lo, hi);
     }
     let mut previous = None;
     for _ in 0..10 {
         let inc = tick_spec(lo, hi, count as f64).2;
-        if previous == Some(inc) {
+        if previous == Some(inc) || !inc.is_finite() || inc == 0.0 {
             break;
         }
-        if inc > 0.0 {
-            if widen[0] {
-                lo = (lo / inc).floor() * inc;
-            }
-            if widen[1] {
-                hi = (hi / inc).ceil() * inc;
-            }
-        } else if inc < 0.0 {
-            if widen[0] {
-                lo = (lo * inc).ceil() / inc;
-            }
-            if widen[1] {
-                hi = (hi * inc).floor() / inc;
-            }
+        let (next_lo, next_hi) = if inc > 0.0 {
+            (if widen[0] { (lo / inc).floor() * inc } else { lo }, if widen[1] { (hi / inc).ceil() * inc } else { hi })
         } else {
+            (if widen[0] { (lo * inc).ceil() / inc } else { lo }, if widen[1] { (hi * inc).floor() / inc } else { hi })
+        };
+        if !next_lo.is_finite() || !next_hi.is_finite() || !(next_hi - next_lo).is_finite() || next_lo >= next_hi {
             break;
         }
+        (lo, hi) = (next_lo, next_hi);
         previous = Some(inc);
     }
     (lo, hi)
@@ -344,6 +336,21 @@ mod tests {
         assert_eq!(nice(-0.13, 0.87, 5, [true, true]), (-0.2, 1.0));
         assert_eq!(nice(0.0, 38.0, 5, [true, false]), (0.0, 38.0), "the author's top stays");
         assert_eq!(nice(5.0, 5.0, 5, [true, true]), (5.0, 5.0));
+        // Subnormal and extreme finite domains stay finite with finite span (lift-up 20261201-2 STAB-2).
+        for (lo, hi) in [
+            (1e-320_f64, 2e-320_f64),
+            (0.0, 1e-308_f64),
+            (0.0, 1.79e308_f64),
+            (-1.79e308_f64, 0.0),
+            (-1e308_f64, 1e308_f64),
+            (-8.5e307_f64, 8.5e307_f64),
+        ] {
+            let (a, b) = nice(lo, hi, 5, [true, true]);
+            assert!(a.is_finite() && b.is_finite() && a <= lo && b >= hi, "({lo:e}, {hi:e}) -> ({a:e}, {b:e})");
+            if (hi - lo).is_finite() {
+                assert!((b - a).is_finite(), "span overflowed for ({lo:e}, {hi:e}) -> ({a:e}, {b:e})");
+            }
+        }
     }
 
     #[test]
