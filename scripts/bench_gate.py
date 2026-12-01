@@ -218,7 +218,12 @@ class Judged:
         # A cold bench's SPEC §15 budget: over it every time it was timed fails alone.
         budget = budget_ns(bench, self.now)
         self.budget = budget and budget[0]
-        times = [budget[1]] + [ns(a, bench) / (self.now.get("elements") or 1) for a, _ in turns if ns(a, bench)] if budget else []
+        self.budget_time = budget and budget[1]
+        times = (
+            [budget[1]] + [budget_ns(bench, a["benches"][bench])[1] for a, _ in turns if ns(a, bench)]
+            if budget
+            else []
+        )
         self.over = bool(budget) and all(t > budget[0] for t in times)
         # Main's runs, on the same machine model when there are enough of those.
         same = [p for p in past if p.get("machine") == run.get("machine")]
@@ -270,7 +275,7 @@ class Judged:
 
     def error(self) -> str:
         if self.over:
-            return f"{self.bench}: {fmt_ns(self.now['ns'])}, over SPEC §15's {fmt_ns(self.budget)} every time it was timed"
+            return f"{self.bench}: {fmt_ns(self.budget_time)}, over SPEC §15's {fmt_ns(self.budget)} every time it was timed"
         again = f", and {self.again} timed again" if self.turns else ""
         return (
             f"{self.bench}: {fmt_ns(self.now['ns'])} against its base's {fmt_ns(self.base)} on the same machine, "
@@ -351,13 +356,17 @@ def check(args) -> int:
         "",
     ]
     floor_, count = f"{at:.0%}", sum(j.judged for j in judged)
-    if not count:
+    if not count and not slower:
         verdict = "Recorded, not judged: only a pull request is timed beside a base"
     elif slower:
-        verdict = (
-            f"**{len(slower)} of {count} benches regressed**: slower than the base by more than {floor_}, every time, "
-            "or a cold bench over its SPEC §15 budget"
-        )
+        if count:
+            verdict = (
+                f"**{len(slower)} of {count} benches regressed**: slower than the base by more than {floor_}, every time, "
+                "or a cold bench over its SPEC §15 budget"
+            )
+        else:
+            unit = "bench" if len(slower) == 1 else "benches"
+            verdict = f"**{len(slower)} {unit} over SPEC §15 budget**"
         if args.accept:
             verdict += "; the pull request accepts it (`bench-accept`)"
     else:
@@ -404,12 +413,17 @@ def check(args) -> int:
 
 
 def record(args) -> None:
+    if args.keep < 0:
+        sys.exit(f"--keep must be >= 0, got {args.keep}")
     run = load(args.run)
     history = load_history(args.history)
     benches = history.setdefault("benches", {})
+    if args.keep == 0:
+        for bench in benches:
+            benches[bench] = []
     for bench, now in run["benches"].items():
         entry = {"ns": now["ns"], "sha": run.get("sha"), "machine": run.get("machine"), "date": run.get("date")}
-        benches[bench] = (benches.get(bench, []) + [entry])[-args.keep :]
+        benches[bench] = (benches.get(bench, []) + [entry])[-args.keep :] if args.keep > 0 else []
     history["runner"] = run.get("runner")
     history["updated"] = run.get("date")
     Path(args.history).write_text(json.dumps(history, indent=1, sort_keys=True) + "\n")

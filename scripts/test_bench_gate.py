@@ -261,6 +261,46 @@ class Gate(unittest.TestCase):
         collected = json.loads((self.dir / "again.json").read_text())["benches"]
         self.assertEqual({k: v["ns"] / 1e6 for k, v in collected.items()}, {"video/b1": 6.0, "sample/b1": 1.0})
 
+    def test_a_cold_bench_with_elements_keeps_its_iteration_budget_across_retimes(self):
+        # render_cold/b1's SPEC §15 budget is per iteration (300 ms), not per element.
+        def with_elements(ms: float) -> dict:
+            r = run(**{**self.COLD_BASE, "render_cold__b1": ms})
+            r["benches"]["render_cold/b1"]["elements"] = 40
+            return r
+
+        code, report = self.check(with_elements(320.0), with_elements(310.0), with_elements(315.0), with_elements(310.0))
+        self.assertEqual(code, 1, report)
+        self.assertEqual(self.verdicts(report)["render_cold/b1"], "**over its budget**")
+        # One retime turn under budget passes as before.
+        code, report = self.check(with_elements(320.0), with_elements(310.0), with_elements(290.0), with_elements(310.0))
+        self.assertEqual(code, 0, report)
+
+    def test_a_budget_failure_without_a_base_is_reported_not_called_unjudged(self):
+        code, report = self.check(run(render_cold__b1=320.0))
+        self.assertEqual(code, 1, report)
+        self.assertEqual(self.verdicts(report)["render_cold/b1"], "**over its budget**")
+        self.assertNotIn("Recorded, not judged", report)
+        self.assertIn("over SPEC §15 budget", report)
+        self.assertIn("::error title=bench regression::render_cold/b1", report)
+
+    def test_record_keep_zero_and_negative_bounds(self):
+        history = self.dir / "history.json"
+        for k in range(3):
+            self.gate(
+                "record",
+                "--history",
+                history,
+                "--run",
+                self.write("main.json", run(sample__b1=1.0 + k, video__b1=5.0 + k)),
+            )
+        self.gate("record", "--history", history, "--run", self.write("main.json", run(sample__b1=5.0)), "--keep", "0")
+        stored = json.loads(history.read_text())["benches"]
+        self.assertEqual(stored["sample/b1"], [])
+        self.assertEqual(stored["video/b1"], [])
+        with self.assertRaises(SystemExit) as cm:
+            self.gate("record", "--history", history, "--run", self.write("main.json", run(sample__b1=5.0)), "--keep", "-1")
+        self.assertNotEqual(cm.exception.code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
