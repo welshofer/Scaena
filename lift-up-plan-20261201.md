@@ -92,3 +92,17 @@ None selected.
 ## First move
 
 **STAB-1.** A 30-byte crafted PDF CMap (`beginbfchar <> <0041> endbfchar`) puts `File::show` into an infinite loop (`at += 0`) until OOM before any text bound runs, and a single `Tj` string can expand unboundedly past `bounds.text`. Zero prerequisites and fast local Rust + `wasm32` tests.
+
+## Burn-Down Checkpoints & Final Manifest (Round 1 Batch 1, 2026-12-01)
+
+- **Run ledger:** `~/.copilot/session-state/66c9c28e-da9c-4f3b-a2c7-f3a81d1c98ad/files/run-20261201.json` (`run_id`: `ca71d2c4-1c38-40af-bfdd-90de8b38df74`)
+- **Mode & grant:** `bounded` (60 min total, 30 min/item, 3 items/batch, 2 reworks/item, 800 changed source lines/item, 10 min checkpoints); owner/executor `gemini-4-neon`; independent reviewer `gpt-6.2-astra`. Edit, publish, and merge authorized; deploy not requested.
+- **Outcome (incomplete — 0 code items merged, 3 blocked at 2/2 reworks, 1 planned):** All three Batch 1 items were verified with negative controls and passed local Rust + `wasm32` checks, but each hit the 2-rework ceiling under independent review (`gpt-6.2-astra`); WIP commits are preserved under `refs/wip/lift-up-20261201-*` and excluded from `main`. Only the audit plan and manifest land in this PR.
+
+| Item | Status | Executor | Reviewer | Reworks | WIP Ref | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `STAB-1` | blocked | `gemini-4-neon` | `gpt-6.2-astra` (changes requested r1, r2) | 2 / 2 | `refs/wip/lift-up-20261201-STAB-1` (`8a4859a88`) | Negative control confirmed empty CMap key stored; rework 1 addressed separator bounds + incremental array consumption; rework 2 fixed pre-loop scalar check + nested array position skipping (passes 52+7 tests), blocked on 2nd rejection. |
+| `SEC-1` | blocked | `gemini-4-neon` | `gpt-6.2-astra` (changes requested r1, r2) | 2 / 2 | `refs/wip/lift-up-20261201-SEC-1` (`d3dcac9ca`) | Negative control confirmed `https://[fe80::1%25en0.local]/a` bypassed `public()`; review 2 flagged `normalize_ref_path` dropping empty segments in `/files//../part`. |
+| `STAB-2` | blocked | `gemini-4-neon` | `gpt-6.2-astra` (changes requested r1, r2) | 2 / 2 | `refs/wip/lift-up-20261201-STAB-2` (`808382183`) | Negative control confirmed overflow panic on `[usize::MAX, 1]`; review 2 noted pure `u128` tie-break shifted ordinary `[2, 2, 8]` from `[2, 1, 7]` to `[2, 2, 6]` vs `f64` baseline. |
+| `STAB-3` | planned | — | — | 0 | — | Outside Batch 1's 3-item cap. |
+
