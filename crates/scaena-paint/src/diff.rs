@@ -120,8 +120,10 @@ struct Analysis {
 
 fn analyze(a: &Raster, b: &Raster) -> Result<Analysis, PaintError> {
     let (w, h) = (a.width as usize, a.height as usize);
-    let n = w * h;
-    if (a.width, a.height) != (b.width, b.height) || a.rgba.len() != n * 4 || b.rgba.len() != n * 4 {
+    let Some((n, bytes)) = w.checked_mul(h).and_then(|n| Some((n, n.checked_mul(4)?))) else {
+        return Err(PaintError::Mismatch { a: (a.width, a.height), b: (b.width, b.height) });
+    };
+    if (a.width, a.height) != (b.width, b.height) || a.rgba.len() != bytes || b.rgba.len() != bytes {
         return Err(PaintError::Mismatch { a: (a.width, a.height), b: (b.width, b.height) });
     }
     let (pa, pb) = (packed(a), packed(b));
@@ -286,5 +288,7 @@ mod tests {
     #[test]
     fn mismatched_sizes_are_an_error() {
         assert!(compare(&flat(2, 2, [0; 4]), &flat(2, 3, [0; 4])).is_err());
+        let huge = Raster { width: u32::MAX, height: u32::MAX, rgba: Vec::new() };
+        assert!(matches!(compare(&huge, &huge), Err(PaintError::Mismatch { .. })));
     }
 }

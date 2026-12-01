@@ -51,7 +51,12 @@ impl Adjust {
 
     /// `a` to `b`, `p` of the way, in whole thousandths.
     pub fn lerp(a: Adjust, b: Adjust, p: f32) -> Adjust {
-        let mix = |x: i16, y: i16| (f32::from(x) + (f32::from(y) - f32::from(x)) * p).round() as i16;
+        let mix = |x: i16, y: i16| {
+            if !p.is_finite() {
+                return x.clamp(-1000, 1000);
+            }
+            (f32::from(x) + (f32::from(y) - f32::from(x)) * p).round().clamp(-1000.0, 1000.0) as i16
+        };
         Adjust {
             exposure: mix(a.exposure, b.exposure),
             contrast: mix(a.contrast, b.contrast),
@@ -233,5 +238,22 @@ mod tests {
         assert_eq!(Adjust::lerp(a, b, 0.5), Adjust { exposure: 500, contrast: -500, saturation: 0, warmth: 200 });
         assert_eq!(Adjust::lerp(a, b, 0.0), a);
         assert_eq!(Adjust::lerp(a, b, 1.0), b);
+    }
+
+    #[test]
+    fn lerp_stays_within_valid_bounds_on_spring_overshoot_and_non_finite_progress() {
+        let a = Adjust::from_fractions(0.0, 0.0, -0.5, 0.2);
+        let b = Adjust::from_fractions(1.0, -1.0, 0.5, 0.2);
+        // Overshoot past [-1000, 1000] clamps so Adjust::named still reads the id back.
+        let over = Adjust::lerp(a, b, 1.2);
+        assert_eq!(over, Adjust { exposure: 1000, contrast: -1000, saturation: 700, warmth: 200 });
+        assert_eq!(Adjust::named(&over.name("sha256:ab")), Some(("sha256:ab", over)));
+        // Spring overshoot inside bounds is preserved.
+        let mild = Adjust::lerp(Adjust::default(), Adjust::from_fractions(0.5, 0.0, 0.0, 0.0), 1.1);
+        assert_eq!(mild.exposure, 550);
+        // Non-finite progress falls back to the starting adjustment clamped.
+        assert_eq!(Adjust::lerp(a, b, f32::NAN), a);
+        assert_eq!(Adjust::lerp(a, b, f32::INFINITY), a);
+        assert_eq!(Adjust::lerp(a, b, f32::NEG_INFINITY), a);
     }
 }

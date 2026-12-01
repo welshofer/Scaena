@@ -73,7 +73,11 @@ pub fn svg(list: &DisplayList, assets: &Assets, settings: &SvgSettings) -> Resul
     let scale = settings.scale;
     let [vw, vh] = list.viewport;
     let (w, h) = ((vw * scale).round(), (vh * scale).round());
-    if !scale.is_finite() || !(1.0..=f32::from(u16::MAX)).contains(&w) || !(1.0..=f32::from(u16::MAX)).contains(&h) {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !(1.0..=f32::from(u16::MAX)).contains(&w)
+        || !(1.0..=f32::from(u16::MAX)).contains(&h)
+    {
         return Err(ExportError::Svg(format!("a {w} × {h} px drawing")));
     }
     let jobs = scaena_paint::shader_jobs(list, scale).map_err(|e| ExportError::Svg(e.to_string()))?;
@@ -238,7 +242,8 @@ impl Cx<'_> {
                         num(&mut s, miter_limit.max(1.0));
                         s.push('"');
                     }
-                    if !dash.is_empty() && dash.iter().all(|d| *d >= 0.0) && dash.iter().any(|d| *d > 0.0) {
+                    let dash = scaena_core::displaylist::dashes(dash, *width);
+                    if !dash.is_empty() {
                         s.push_str(" stroke-dasharray=\"");
                         for (i, d) in dash.iter().enumerate() {
                             if i > 0 {
@@ -480,6 +485,12 @@ impl Cx<'_> {
     fn shader(&mut self, job: &Job, rect: [f32; 4], xf: Affine) -> Result<(), ExportError> {
         let [x, y, w, h] = job.bbox();
         let Some(place) = placed(xf, f64::from(x), f64::from(y)) else { return Ok(()) };
+        if u64::from(w) * u64::from(h) > scaena_paint::MAX_PIXELS {
+            return Err(ExportError::Svg(format!(
+                "a {w} × {h} px shader exceeds the {} px limit",
+                scaena_paint::MAX_PIXELS
+            )));
+        }
         let png = png(w, h, &job.render_on(scaena_core::shader::cores()))?;
         let clip = self.clip(&Path::rect(rect));
         let _ = writeln!(
@@ -966,5 +977,34 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn micro_dashes_draw_solid_and_oversized_shaders_are_refused() {
+        let mut micro = DisplayList::new([100.0, 50.0]);
+        micro.ops.push(Op::Stroke {
+            path: Path::rect([0.0, 0.0, 40.0, 20.0]),
+            paint: Paint::Solid(Color([0, 0, 0, 255])),
+            width: 4.0,
+            cap: Cap::Butt,
+            join: Join::Miter,
+            miter_limit: 4.0,
+            dash: vec![0.01, 0.01],
+            dash_offset: 0.5,
+        });
+        let s = svg(&micro, &Assets::new(), &SvgSettings::default()).unwrap();
+        assert!(!s.contains("stroke-dasharray") && !s.contains("stroke-dashoffset"), "{s}");
+
+        let mut huge = DisplayList::new([8192.0, 4097.0]);
+        huge.ops.push(Op::Shader {
+            rect: [0.0, 0.0, 8192.0, 4097.0],
+            kind: scaena_core::displaylist::ShaderKind::Grain,
+            seed: 1,
+            t: 0.0,
+            palette: vec![Color([0, 0, 0, 255]), Color([255, 255, 255, 255])],
+            params: Default::default(),
+        });
+        let err = svg(&huge, &Assets::new(), &SvgSettings::default()).unwrap_err();
+        assert!(err.to_string().contains(&scaena_paint::MAX_PIXELS.to_string()), "{err}");
     }
 }
