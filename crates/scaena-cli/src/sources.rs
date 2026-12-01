@@ -70,6 +70,9 @@ fn resolves_public(url: &str, lookup: Lookup) -> Result<()> {
     let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("http") { 80 } else { 443 });
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let found = lookup(bare, port).map_err(|e| anyhow!("{url}: {e}"))?;
+    if found.is_empty() {
+        bail!("{url}: {host} resolved to no address");
+    }
     for at in found {
         if !scaena_sources::fetch::reached(at.ip()) {
             bail!("{url}: {}", refused(host, at.ip()));
@@ -153,7 +156,7 @@ fn fetched_by(agent: &ureq::Agent, get: &Get, lookup: Lookup) -> Result<(u16, St
 /// and port, else none that says who the user is (a GitHub token, a proxy's, a cookie), as a
 /// browser and ureq's own redirects keep them; once left behind, they stay behind.
 fn carried(from: &str, to: &str, headers: Vec<(String, String)>) -> Vec<(String, String)> {
-    if origin(from) == origin(to) {
+    if origin(from).zip(origin(to)).is_some_and(|(a, b)| a == b) {
         return headers;
     }
     let secret = |k: &str| ["authorization", "proxy-authorization", "cookie"].iter().any(|s| k.eq_ignore_ascii_case(s));
@@ -164,13 +167,40 @@ fn carried(from: &str, to: &str, headers: Vec<(String, String)>) -> Vec<(String,
 fn origin(url: &str) -> Option<(String, String, u16)> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a).to_ascii_lowercase();
-    let (host, port) = match authority.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())) {
-        Some((host, port)) if !port.is_empty() => (host.to_string(), port.parse().ok()?),
-        _ => (authority.clone(), if scheme == "https" { 443 } else { 80 }),
+    if authority.is_empty() {
+        return None;
+    }
+    let parse_port =
+        |p: &str| (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok()).flatten();
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']')?;
+        let addr: std::net::Ipv6Addr = addr.parse().ok()?;
+        let port = match tail {
+            "" | ":" => default_port,
+            _ => parse_port(tail.strip_prefix(':')?)?,
+        };
+        (format!("[{addr}]"), port)
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') {
+            return None;
+        }
+        let port = if port.is_empty() { default_port } else { parse_port(port)? };
+        (host.to_string(), port)
+    } else {
+        (authority, default_port)
     };
-    Some((scheme, host.trim_end_matches('.').to_string(), port))
+    let host = host.trim_end_matches('.').to_string();
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host, port))
 }
 
 #[cfg(test)]
@@ -282,5 +312,23 @@ mod tests {
         ] {
             assert_eq!(names(carried(api, other, headers())), ["user-agent"], "{other}");
         }
+        // Unparseable or non-HTTP URLs never compare equal as `None == None`.
+        for (a, b) in [
+            ("relative/a", "relative/b"),
+            ("https://a.example:99999/x", "https://b.example:99999/y"),
+            ("ftp://a.example/x", "ftp://a.example/y"),
+            ("https://[example.com]/x", "https://[example.com]/y"),
+        ] {
+            assert_eq!(names(carried(a, b, headers())), ["user-agent"], "{a} -> {b}");
+        }
+        assert_eq!(carried("https://api.github.com/x", "https://api.github.com:/y", headers()).len(), 4);
+        assert_eq!(carried("https://[2606:4700::1]/x", "https://[2606:4700:0:0:0:0:0:1]:443/y", headers()).len(), 4);
+
+        // A lookup that returns no address is refused rather than treated as public.
+        fn empty(_host: &str, _port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+            Ok(Vec::new())
+        }
+        let err = resolves_public("https://empty.example/", empty).unwrap_err().to_string();
+        assert!(err.contains("no address"), "{err}");
     }
 }
