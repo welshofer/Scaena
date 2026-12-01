@@ -70,6 +70,22 @@ class Demangling(unittest.TestCase):
         # One that does not read is left as it is.
         self.assertEqual(hangs.demangled("_RNvQ"), "_RNvQ")
 
+    def test_malformed_backrefs_and_escapes_do_not_crash(self):
+        # Self-referencing and forward v0 backrefs must not recurse infinitely.
+        for bad in ("_RB_", "_RNvB0_3foo", "_RNvB5_3foo", "_RINvC1a1fB8_E"):
+            self.assertEqual(hangs.demangled(bad), bad)
+        # Valid repeated backward references succeed up to the 256-expansion cap, and fail cleanly at 257.
+        within_cap = "_RINvC1a1f" + "B0_" * 256 + "E"
+        over_cap = "_RINvC1a1f" + "B0_" * 257 + "E"
+        self.assertEqual(hangs.demangled(within_cap), "a::f")
+        self.assertEqual(hangs.demangled(over_cap), over_cap)
+        # Out-of-range and surrogate legacy $u...$ escapes stay verbatim and UTF-8-encodable.
+        out_of_range = hangs.demangled("_ZN11a$u110000$b17h0123456789abcdefE")
+        self.assertEqual(out_of_range, "a$u110000$b")
+        surrogate = hangs.demangled("_ZN9a$ud800$b17h0123456789abcdefE")
+        self.assertEqual(surrogate, "a$ud800$b")
+        surrogate.encode("utf-8")
+
     def test_any_other_symbol_is_as_it_is(self):
         for symbol in ("DeckEditor.lintShown()", "-[NSView displayIfNeeded]", "free"):
             self.assertEqual(hangs.demangled(symbol), symbol)
@@ -110,6 +126,23 @@ class Sampled(unittest.TestCase):
 """
         self.assertEqual(hangs.app_frames(idle), ([], 4, 0))
         self.assertEqual(hangs.app_frames("no threads"), ([], 0, 0))
+
+    def test_a_digitless_main_thread_header_line_is_skipped_cleanly(self):
+        # Digitless or numbered preamble lines mentioning com.apple.main-thread must not crash
+        # main_thread() or shadow the real Call graph Thread_ line below them.
+        for prefix in (
+            "Sampling com.apple.main-thread (serial)\n",
+            "10 samples collected for com.apple.main-thread\n",
+        ):
+            prefixed = prefix + SAMPLE
+            own, taken, busy = hangs.app_frames(prefixed)
+            self.assertEqual((taken, busy), (10, 7))
+            self.assertTrue(own)
+            kept = hangs.graph(prefixed)
+            self.assertTrue(kept and kept[0].startswith("10 Thread_129100"))
+        # A sample with only preamble mentions has no main thread call graph.
+        self.assertIsNone(hangs.main_thread("Note: com.apple.main-thread only\n"))
+        self.assertEqual(hangs.graph("10 samples collected for com.apple.main-thread\n"), [])
 
 
 class Recursion(unittest.TestCase):

@@ -17,6 +17,8 @@ from pathlib import Path
 
 # A frame of a `sample` call graph: its count, its symbol, and the image it is in.
 FRAME = re.compile(r"^(?P<lead>[\s+!:|]*?)(?P<count>\d+) (?P<symbol>.+?)  \(in (?P<image>[^)]+)\)")
+# The main thread's header line in a `sample` call graph: its sample count and thread name.
+MAIN_THREAD = re.compile(r"^\s*(?P<count>\d+)\s+Thread_\S+.*com\.apple\.main-thread\b")
 # A hang the watch told: its number, when it began, how long it lasted, and its sample's file.
 HANG = re.compile(r"^hang (?P<n>\d+) at (?P<at>[\d.]+) s: (?P<ms>\d+) ms(?P<open>\+?) (?P<file>\S+)$")
 # What the main thread waits in when it waits for the next event: no work of its own.
@@ -37,7 +39,7 @@ class V0:
     `{closure}`, and generic arguments left out, so a frame reads as the code that names it."""
 
     def __init__(self, text):
-        self.text, self.at = text, 0
+        self.text, self.at, self.refs = text, 0, 0
 
     def peek(self):
         return self.text[self.at] if self.at < len(self.text) else ""
@@ -72,15 +74,22 @@ class V0:
         size = re.match(r"\d+", self.text[self.at:])
         if not size:
             raise ValueError("no identifier")
+        length = int(size.group(0))
         self.at += len(size.group(0))
         if self.peek() == "_":
             self.at += 1
-        name = self.text[self.at : self.at + int(size.group(0))]
-        self.at += int(size.group(0))
+        if self.at + length > len(self.text):
+            raise ValueError("identifier past end")
+        name = self.text[self.at : self.at + length]
+        self.at += length
         return name
 
     def backref(self, read):
+        origin = self.at - 1
         to = self.base62()
+        if to < 0 or to >= origin or self.refs >= 256:
+            raise ValueError("invalid backref")
+        self.refs += 1
         back, self.at = self.at, to
         try:
             return read()
@@ -196,7 +205,7 @@ def v0(symbol):
             while reader.peek().isdigit():
                 reader.at += 1
         return reader.path()
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, RecursionError):
         return symbol
 
 
@@ -224,7 +233,12 @@ def demangled(symbol):
     named = "::".join(parts)
     for code, said in (("$LT$", "<"), ("$GT$", ">"), ("$u20$", " "), ("$RF$", "&"), ("$C$", ","), ("..", "::")):
         named = named.replace(code, said)
-    return re.sub(r"\$u([0-9a-f]+)\$", lambda m: chr(int(m.group(1), 16)), named)
+
+    def unescape(m):
+        cp = int(m.group(1), 16)
+        return chr(cp) if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF) else m.group(0)
+
+    return re.sub(r"\$u([0-9a-f]+)\$", unescape, named)
 
 
 class Frame:
@@ -252,13 +266,21 @@ class Frame:
         return self._busy
 
 
+def _main_thread_start(lines):
+    for i, line in enumerate(lines):
+        found = MAIN_THREAD.match(line)
+        if found:
+            return i, int(found.group("count"))
+    return None, None
+
+
 def main_thread(text):
     """The main thread's call graph in a `sample` file, as its root frame; none where it has none."""
     lines = text.split("\n")
-    start = next((i for i, line in enumerate(lines) if "com.apple.main-thread" in line), None)
+    start, count = _main_thread_start(lines)
     if start is None:
         return None
-    root = Frame(int(re.search(r"\d+", lines[start]).group(0)), "main thread", "", -1)
+    root = Frame(count, "main thread", "", -1)
     stack = [root]
     for line in lines[start + 1:]:
         if not line.strip():
@@ -355,7 +377,7 @@ def graph(text, least=2):
     names it, those held fewer than `least` samples left out: what is kept of a hang's sample where
     the whole of it is not."""
     lines = text.split("\n")
-    start = next((i for i, line in enumerate(lines) if "com.apple.main-thread" in line), None)
+    start, _ = _main_thread_start(lines)
     if start is None:
         return []
     kept = [lines[start].strip()]
