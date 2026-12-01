@@ -85,3 +85,23 @@ None selected.
 ## First move
 
 **STAB-1.** Validate coordinates, zoom, and box size in `crates/scaena-objects/src/map.rs` so `MapPlan`, `zoom()`, and `spot()` never emit `NaN` URLs or divide by zero.
+
+---
+
+## Burn-Down Execution — Batch 1 (2026-12-01)
+
+- **Run ID:** `093981c7-c7a4-4a0b-8166-70be12dc9a21`
+- **Owner / executor:** `gemini-4-neon` (owner-driven bounded batch; host lacks task cancellation for autonomous implementation workers).
+- **Independent reviewer:** `gpt-6.2-astra` (`task(agent_type="code-review")`, distinct from executor).
+- **Pull request:** [#1370](https://github.com/welshofer/Scaena/pull/1370)
+- **Deployment:** None (library/FFI crates only; no auto-deploy on merge).
+- **Combined-tree gates:** `cargo test -p scaena-objects --locked` (9 passed), `cargo test -p scaena-ffi --test generate --test header --locked` (12 passed), `cargo clippy -p scaena-objects -p scaena-ffi --all-targets --locked -- -D warnings`, `cargo clippy -p scaena-objects --target wasm32-unknown-unknown --locked -- -D warnings`, `cargo fmt --check`. Full workspace `just check` not run; `.github/workflows/ci.yml` is disabled on this repository.
+
+### Item Manifest
+
+| Item | State | Executor | Reviewer | Reworks | Commit / WIP | Acceptance Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `STAB-1` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `cb55f2d53` | Negative control failed (`zoom(1920, 95.0, 2_000.0)` returned `NaN`); fix validates Earth coordinates, finite size/zoom, Web Mercator latitude clamp, and non-zero `spot` sizes; `scaena-objects` (9/9) green. |
+| `SEC-1` | `blocked` | `gemini-4-neon` | `gpt-6.2-astra` | 2/2 | `refs/wip/lift-up-20261201-7-SEC-1` (`b490d2e18`) | Blocked at 2/2 rework limit: IDNA-aware URL host + IPv4 validation matching Fetch/WHATWG requires a URL/IDNA parser dependency beyond bounded no-new-dependency scope. WIP preserved; worktree clean. |
+| `STAB-2` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `deed231f7` | Negative control wrapped `status: 65736` to `200 OK`; fix validates `status` via `u16::try_from` before mutating state in `Generating::call` and `looked`; `scaena-ffi` `generate` & `header` tests (12/12) green. |
+
