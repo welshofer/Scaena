@@ -159,11 +159,22 @@ pub fn encode(
     if !(1..=MAX_FPS).contains(&settings.fps) {
         return Err(bad(format!("{} frames a second: a video takes 1 to {MAX_FPS}", settings.fps)));
     }
+    if !(settings.scale.is_finite() && settings.scale > 0.0 && canvas.iter().all(|c| c.is_finite() && *c > 0.0)) {
+        return Err(bad(format!("a {} × {} canvas at scale {}", canvas[0], canvas[1], settings.scale)));
+    }
     let size = canvas.map(|c| (c * settings.scale).round());
     if !size.iter().all(|s| (2.0..=f32::from(u16::MAX)).contains(s)) {
         return Err(bad(format!("a {} × {} px video", size[0], size[1])));
     }
     let size = size.map(|s| s as u32);
+    if u64::from(size[0]) * u64::from(size[1]) > scaena_paint::MAX_PIXELS {
+        return Err(bad(format!(
+            "a {} × {} px video exceeds the {} px limit",
+            size[0],
+            size[1],
+            scaena_paint::MAX_PIXELS
+        )));
+    }
     if size.iter().any(|s| s % 2 == 1) {
         // 4:2:0 halves both sides for color; 4:2:2 halves the width.
         return Err(bad(format!(
@@ -300,7 +311,7 @@ fn pump(
         for slot in &mut pixels {
             if let Some(px) = slot.take() {
                 let px = px.map_err(Stopped)?;
-                if px.len() != (size[0] * size[1] * 3) as usize {
+                if px.len() as u64 != u64::from(size[0]) * u64::from(size[1]) * 3 {
                     return Err(Stopped(ExportError::Video("a frame painted at another size".into())));
                 }
                 current = Some(Arc::new(px));
@@ -531,14 +542,12 @@ fn metadata(chapters: &[Chapter]) -> String {
         }
         out
     };
+    let ms = |v: f64| if v.is_finite() { (v.round().max(0.0) as u64).min(i64::MAX as u64) } else { 0 };
     let mut out = String::from(";FFMETADATA1\n");
     for c in chapters {
-        let (start, end) = (c.start.round().max(0.0) as u64, c.end.round().max(0.0) as u64);
-        out += &format!(
-            "[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={}\ntitle={}\n",
-            end.max(start + 1),
-            escape(&c.title)
-        );
+        let start = ms(c.start).min(i64::MAX as u64 - 1);
+        let end = ms(c.end).max(start + 1);
+        out += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={}\n", escape(&c.title));
     }
     out
 }
@@ -981,5 +990,27 @@ mod tests {
         assert!(err.contains("1 to 240"), "{err}");
         let err = encode(out, [1920.0, 1080.0], &settings, &Assets::new(), none).unwrap_err().to_string();
         assert!(err.contains("is not on the PATH"), "{err}");
+    }
+
+    #[test]
+    fn extreme_chapters_and_invalid_or_oversized_video_frames_are_handled() {
+        let extreme = [
+            Chapter { beat: None, title: "inf".into(), start: f64::INFINITY, end: f64::INFINITY },
+            Chapter { beat: None, title: "huge".into(), start: 1e30, end: 1e30 },
+            Chapter { beat: None, title: "nan".into(), start: f64::NAN, end: -10.0 },
+        ];
+        let written = metadata(&extreme);
+        assert!(written.contains("START=0\nEND=1\ntitle=inf\n"), "{written}");
+        assert!(written.contains(&format!("START={}\nEND={}\ntitle=huge\n", i64::MAX - 1, i64::MAX)), "{written}");
+        assert!(written.contains("START=0\nEND=1\ntitle=nan\n"), "{written}");
+
+        let none = || None;
+        let out = Path::new("never.mp4");
+        let settings = VideoSettings { ffmpeg: "/nonexistent/ffmpeg".into(), ..VideoSettings::default() };
+        let neg = VideoSettings { scale: -2.0, ..settings.clone() };
+        let err = encode(out, [-100.0, -100.0], &neg, &Assets::new(), none).unwrap_err().to_string();
+        assert!(!err.contains("is not on the PATH"), "must fail before spawning ffmpeg: {err}");
+        let err = encode(out, [8192.0, 4098.0], &settings, &Assets::new(), none).unwrap_err().to_string();
+        assert!(err.contains(&scaena_paint::MAX_PIXELS.to_string()), "must fail on MAX_PIXELS before ffmpeg: {err}");
     }
 }
