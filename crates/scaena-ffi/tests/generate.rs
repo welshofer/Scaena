@@ -665,6 +665,10 @@ fn a_long_decks_look_hands_over_a_batch_of_rounds_while_the_next_is_drawn() {
     let busy = json!({ "status": 529, "statusText": "", "body": r#"{"error":{"message":"busy"}}"#, "after": "2" });
     let bad = json!({ "status": 400, "statusText": "Bad Request", "body": r#"{"error":{"message":"bad"}}"# });
     let replies = vec![json!({ "status": 200, "statusText": "OK", "body": tightened }), busy, bad];
+    let bad_replies =
+        vec![json!({ "status": 65736, "statusText": "OK", "body": tightened }), replies[1].clone(), replies[2].clone()];
+    let bad_looked = answered(g, "looked", &json!({ "replies": bad_replies }), &[]);
+    assert!(bad_looked["error"]["message"].as_str().is_some_and(|m| m.contains("status")), "{bad_looked}");
     let again = step(g, "looked", json!({ "replies": replies }), &[]);
     assert_eq!((again["wait"].as_f64(), again["tried"].as_u64()), (Some(2.0), Some(1)), "{again}");
     assert_eq!(again["look"]["rounds"], json!([rounds[1]]), "the busy round alone, as first handed out");
@@ -679,5 +683,21 @@ fn a_long_decks_look_hands_over_a_batch_of_rounds_while_the_next_is_drawn() {
     let unlooked = looked["unlooked"].as_str().unwrap();
     assert!(unlooked.starts_with("slides ") && unlooked.contains("not looked at"), "the refused round's: {unlooked}");
     assert_eq!(unlooked.matches("not looked at").count(), 1, "the busy round, answered, is not said: {unlooked}");
+    unsafe { scaena_generator_free(g) };
+}
+
+#[test]
+fn out_of_range_or_non_integer_status_is_refused_without_wrapping() {
+    let g = scaena_generator_new();
+    let listed = r#"{"data":[{"id":"gpt-image-1"}]}"#;
+    for bad in [json!(65736), json!(-1), json!("200")] {
+        let out = answered(g, "imageModelsRead", &json!({ "provider": "openai", "status": bad, "body": listed }), &[]);
+        assert!(
+            out["error"]["message"].as_str().is_some_and(|m| m.contains("status")),
+            "expected status error for {bad}, got {out}"
+        );
+    }
+    let ok = step(g, "imageModelsRead", json!({ "provider": "openai", "status": 200, "body": listed }), &[]);
+    assert_eq!(ok["models"], json!(["gpt-image-1"]));
     unsafe { scaena_generator_free(g) };
 }

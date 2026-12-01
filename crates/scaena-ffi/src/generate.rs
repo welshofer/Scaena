@@ -243,6 +243,17 @@ fn read(source: &Source) -> Value {
     json!({ "name": source.name, "kind": source.kind.name() })
 }
 
+/// An HTTP status from `obj["status"]`: omitted or null is `0` (network unreachable), else `0..=65535`.
+fn parse_status(obj: &Value, method: &str) -> Result<u16, Failure> {
+    match obj.get("status") {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => v
+            .as_u64()
+            .and_then(|s| u16::try_from(s).ok())
+            .ok_or_else(|| said(format!("{method}: `status` is an HTTP status 0..=65535"))),
+    }
+}
+
 impl Generating {
     /// The JSON of the theme that ships as `shipped`, with the family of the script's font where
     /// one was given (PLAN G.22).
@@ -268,7 +279,7 @@ impl Generating {
         let arg = |key: &str| {
             args.get(key).and_then(Value::as_str).ok_or_else(|| said(format!("{method}: `{key}` is a string it needs")))
         };
-        let status = || args.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+        let status = || parse_status(args, method);
         let status_text = || args.get("statusText").and_then(Value::as_str).unwrap_or_default().to_string();
         Ok(match method {
             "add" => {
@@ -287,8 +298,9 @@ impl Generating {
                 json!({ "get": get(first) })
             }
             "fetched" => {
+                let code = status()?;
                 let fetch = self.fetching.as_mut().ok_or_else(|| said("fetched: no link is being fetched"))?;
-                match fetch.answer(status(), args.get("kind").and_then(Value::as_str).unwrap_or_default(), bytes) {
+                match fetch.answer(code, args.get("kind").and_then(Value::as_str).unwrap_or_default(), bytes) {
                     Ok(Fetched::Get(next)) => json!({ "get": get(next) }),
                     Ok(Fetched::Done(source)) => {
                         self.fetching = None;
@@ -312,9 +324,10 @@ impl Generating {
                 json!({ "send": request(first) })
             }
             "researched" => {
+                let code = status()?;
                 let (research, topic) =
                     self.research.as_mut().ok_or_else(|| said("researched: no research is under way"))?;
-                let next = research.answer(arg("key")?, status(), &status_text(), arg("body")?).map_err(said)?;
+                let next = research.answer(arg("key")?, code, &status_text(), arg("body")?).map_err(said)?;
                 let progress = research.progress.clone();
                 match next {
                     Next::Send(r) => json!({ "send": request(r), "progress": progress }),
@@ -413,9 +426,10 @@ impl Generating {
                 }
             }
             "answer" => {
+                let code = status()?;
                 let w = self.written()?;
                 let after = args.get("after").and_then(Value::as_str);
-                w.generation.answer(status(), &status_text(), arg("body")?, after).map_err(said)?;
+                w.generation.answer(code, &status_text(), arg("body")?, after).map_err(said)?;
                 where_it_stands(&w.generation)
             }
             "written" => {
@@ -457,9 +471,10 @@ impl Generating {
                 json!({ "request": request(provider.models(arg("key")?, base, false)) })
             }
             "imageModelsRead" => {
+                let code = status()?;
                 let provider = provider(arg("provider")?)?;
                 let models =
-                    scaena_narrato::pictures::models(provider, status(), &status_text(), arg("body")?).map_err(said)?;
+                    scaena_narrato::pictures::models(provider, code, &status_text(), arg("body")?).map_err(said)?;
                 json!({ "models": models })
             }
             "pictures" => {
@@ -496,10 +511,11 @@ impl Generating {
             }
             "painted" => {
                 // An answer to this round's next request, its body the bytes handed over.
+                let code = status()?;
                 let (_, replies) = self.painting.as_mut().ok_or_else(|| said("painted: no pictures are asked"))?;
                 let after = args.get("after").and_then(Value::as_str).map(str::to_string);
                 let body = String::from_utf8_lossy(bytes).into_owned();
-                replies.push(Reply { status: status(), status_text: status_text(), body, after });
+                replies.push(Reply { status: code, status_text: status_text(), body, after });
                 json!({})
             }
             "round" => {
@@ -702,11 +718,11 @@ impl Generating {
                         self.look.pending.len()
                     )));
                 }
+                let statuses: Vec<u16> =
+                    replies.iter().map(|reply| parse_status(reply, "looked")).collect::<Result<_, _>>()?;
                 let mut again = Vec::new();
                 let mut wait: f64 = 0.0;
-                for (&i, reply) in std::mem::take(&mut self.look.pending).iter().zip(replies) {
-                    let status =
-                        reply.get("status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok()).unwrap_or(0);
+                for ((&i, reply), status) in std::mem::take(&mut self.look.pending).iter().zip(replies).zip(statuses) {
                     let status_text = reply.get("statusText").and_then(Value::as_str).unwrap_or_default();
                     let body = reply.get("body").and_then(Value::as_str).unwrap_or_default();
                     let after = reply.get("after").and_then(Value::as_str);
@@ -796,8 +812,9 @@ impl Generating {
                 // then the fit asked for, as `make` asks it: `{noted, unnoted, fit}`. A busy
                 // provider: the same round asked again, after the wait Swift is told, `{notes,
                 // wait, tried}`. A round not answered keeps its slides' notes as Narrato wrote them.
+                let code = status()?;
                 let after = args.get("after").and_then(Value::as_str);
-                if let Some(wait) = scaena_narrato::retry_after(status(), arg("body")?, after, self.notes.tried)
+                if let Some(wait) = scaena_narrato::retry_after(code, arg("body")?, after, self.notes.tried)
                     && let Some(again) = self.notes.last.clone()
                 {
                     self.notes.tried += 1;
@@ -806,7 +823,7 @@ impl Generating {
                 let w = self.generation.as_ref().ok_or_else(|| said("noted: no narrative is written"))?;
                 let key = args.get("key").and_then(Value::as_str);
                 let round = self.notes.spoken[self.notes.current.clone()].to_vec();
-                match w.generation.notes_answer(status(), &status_text(), arg("body")?, &round) {
+                match w.generation.notes_answer(code, &status_text(), arg("body")?, &round) {
                     Ok(read) => {
                         self.notes.written.extend(read.notes);
                         self.notes.dropped.extend(read.dropped);
@@ -846,8 +863,9 @@ impl Generating {
             "fitted" => {
                 // A busy provider: the fit asked again, after the wait Swift is told (lift-up
                 // REL-1), `{fit, wait, tried}`.
+                let code = status()?;
                 let after = args.get("after").and_then(Value::as_str);
-                if let Some(wait) = scaena_narrato::retry_after(status(), arg("body")?, after, self.fit_tried)
+                if let Some(wait) = scaena_narrato::retry_after(code, arg("body")?, after, self.fit_tried)
                     && let Some(again) = self.fit_asked.clone()
                 {
                     self.fit_tried += 1;
@@ -856,7 +874,7 @@ impl Generating {
                 let key = args.get("key").and_then(Value::as_str);
                 let w = self.generation.as_ref().ok_or_else(|| said("fitted: no narrative is written"))?;
                 let (mut making, longs) = self.making.take().ok_or_else(|| said("fitted: no deck is made"))?;
-                match w.generation.fit_answer(status(), &status_text(), arg("body")?, &longs) {
+                match w.generation.fit_answer(code, &status_text(), arg("body")?, &longs) {
                     Ok(rewrites) => {
                         let n = rewrites.len();
                         making.fitted(rewrites).map_err(said)?;

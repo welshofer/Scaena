@@ -242,12 +242,16 @@ pub struct MapPlan {
     picture: Option<(LatLon, [u32; 2], f64)>,
 }
 
+/// Whether `(lat, lon)` are finite geographic coordinates on Earth.
+fn valid_lat_lon(lat: f64, lon: f64) -> bool {
+    lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+}
+
 /// `lat, lon` as typed, if `text` is coordinates: two numbers, a latitude and a longitude.
 pub fn coordinates(text: &str) -> Option<LatLon> {
     let (a, b) = text.split_once(',')?;
     let (lat, lon) = (a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?);
-    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) && lat.is_finite() && lon.is_finite())
-        .then_some(LatLon { lat, lon })
+    valid_lat_lon(lat, lon).then_some(LatLon { lat, lon })
 }
 
 /// The picture's size in points for a box of `size` canvas units: as it is, its longest side held
@@ -261,21 +265,31 @@ pub fn points(size: [f64; 2]) -> [u32; 2] {
 /// The zoom at which `width` points span `meters` at latitude `lat`, on 256-point Web Mercator
 /// tiles, to two places, between 1 and 20.
 pub fn zoom(width: u32, lat: f64, meters: f64) -> f64 {
+    if width == 0 || !lat.is_finite() || !meters.is_finite() {
+        return 1.0;
+    }
+    let lat = lat.clamp(-85.051_128_78, 85.051_128_78);
     let per_point = 156_543.033_92 * libm::cos(lat.to_radians());
     let z = libm::log2(f64::from(width) * per_point / meters.max(1.0));
+    if !z.is_finite() {
+        return 1.0;
+    }
     (libm::round(z.clamp(1.0, 20.0) * 100.0)) / 100.0
 }
 
 /// Where `p` stands in a picture of `size` points centered on `center` at `zoom`, in fractions of
 /// the picture, by Web Mercator on 256-point tiles.
 pub fn spot(p: LatLon, center: LatLon, zoom: f64, size: [u32; 2]) -> [f64; 2] {
-    let world = 256.0 * libm::exp2(zoom);
+    if !(valid_lat_lon(p.lat, p.lon) && valid_lat_lon(center.lat, center.lon) && zoom.is_finite()) {
+        return [0.5, 0.5];
+    }
+    let world = 256.0 * libm::exp2(zoom.clamp(0.0, 20.0));
     let x = |lon: f64| (lon + 180.0) / 360.0 * world;
     let y = |lat: f64| {
         let s = libm::sin(lat.clamp(-85.051_128_78, 85.051_128_78).to_radians());
         (0.5 - libm::log((1.0 + s) / (1.0 - s)) / (4.0 * std::f64::consts::PI)) * world
     };
-    let [w, h] = size.map(f64::from);
+    let [w, h] = size.map(|v| f64::from(v.max(1)));
     let round = |v: f64| libm::round(v * 1e6) / 1e6;
     [round(0.5 + (x(p.lon) - x(center.lon)) / w), round(0.5 + (y(p.lat) - y(center.lat)) / h)]
 }
@@ -302,8 +316,23 @@ impl MapPlan {
     /// The plan for `ask`, and its first request: the geocoder's, or the picture's where the place
     /// is known or typed as coordinates.
     pub fn new(ask: Ask) -> Result<(MapPlan, Get), ObjectError> {
-        if !(ask.size[0] > 0.0 && ask.size[1] > 0.0) {
+        if !ask.size.iter().all(|v| v.is_finite() && *v > 0.0) {
             return Err(ObjectError::Asked("a map needs a box with room in it".into()));
+        }
+        if let Some(p) = &ask.known
+            && !valid_lat_lon(p.lat, p.lon)
+        {
+            return Err(ObjectError::Asked("a map's place needs valid coordinates".into()));
+        }
+        if let Some(c) = ask.center
+            && !valid_lat_lon(c.lat, c.lon)
+        {
+            return Err(ObjectError::Asked("a map's center needs valid coordinates".into()));
+        }
+        if let View::Zoom(z) = ask.view
+            && !z.is_finite()
+        {
+            return Err(ObjectError::Asked("a map's zoom must be a finite number".into()));
         }
         let mut headers = vec![("accept".to_string(), "application/json, image/png".to_string())];
         if !ask.browser {
@@ -403,6 +432,9 @@ fn refusal(status: u16, body: &[u8]) -> ObjectError {
 fn found(result: &Value) -> Option<(Found, Option<CreditRun>)> {
     let text = |k: &str| result.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let (lat, lon) = (result.get("lat")?.as_f64()?, result.get("lon")?.as_f64()?);
+    if !valid_lat_lon(lat, lon) {
+        return None;
+    }
     let address = text("formatted").or(text("address_line1"))?.to_string();
     let name = text("name").or(text("address_line1")).unwrap_or(&address).to_string();
     let kind = text("result_type").map(|k| k.replace('_', " "));
@@ -503,5 +535,39 @@ mod tests {
         let east = LatLon { lat: 0.0, lon: 360.0 / 256.0 * 100.0 };
         let [x, y] = spot(east, LatLon { lat: 0.0, lon: 0.0 }, 0.0, [400, 400]);
         assert!((x - 0.75).abs() < 1e-6 && (y - 0.5).abs() < 1e-6, "{x} {y}");
+    }
+
+    #[test]
+    fn non_finite_or_out_of_range_map_inputs_never_produce_nan() {
+        assert!(zoom(1920, 95.0, 2_000.0).is_finite());
+        assert!(zoom(1920, f64::NAN, 2_000.0).is_finite());
+        assert!(zoom(1920, 0.0, f64::NAN).is_finite());
+        assert!(zoom(0, 0.0, 2_000.0).is_finite());
+
+        let c = LatLon { lat: 37.8, lon: -122.4 };
+        let pin = spot(LatLon { lat: 37.9, lon: -122.3 }, c, 15.0, [0, 0]);
+        assert!(pin[0].is_finite() && pin[1].is_finite(), "{pin:?}");
+        let bad_pin = spot(LatLon { lat: f64::NAN, lon: 0.0 }, c, f64::NAN, [400, 400]);
+        assert_eq!(bad_pin, [0.5, 0.5]);
+
+        let base = Ask {
+            place: "37.8, -122.4".into(),
+            known: None,
+            center: None,
+            view: View::Show(Show::Neighborhood),
+            style: Style::Light,
+            size: [800.0, 450.0],
+            lang: None,
+            pick: None,
+            list: false,
+            browser: false,
+        };
+        assert!(MapPlan::new(Ask { size: [f64::INFINITY, 450.0], ..base.clone() }).is_err());
+        assert!(MapPlan::new(Ask { view: View::Zoom(f64::NAN), ..base.clone() }).is_err());
+        assert!(MapPlan::new(Ask { center: Some(LatLon { lat: 95.0, lon: 0.0 }), ..base.clone() }).is_err());
+        assert!(
+            MapPlan::new(Ask { known: Some(Place { name: None, lat: f64::NAN, lon: 0.0 }), ..base.clone() }).is_err()
+        );
+        assert!(found(&serde_json::json!({ "lat": 95.0, "lon": 0.0, "formatted": "Nowhere" })).is_none());
     }
 }
