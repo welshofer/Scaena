@@ -245,10 +245,18 @@ final class Sealed {
         return data
     }
 
+    /// Whether a plaintext of `count` bytes seals into a frame whose length fits in four bytes
+    /// (12-byte ChaChaPoly nonce + 16-byte tag = 28 bytes overhead).
+    static func canFrame(plaintextCount count: Int) -> Bool {
+        UInt32(exactly: count).map { $0 <= UInt32.max - 28 } == true
+    }
+
     /// `body` sealed as the next message sent: its nonce, the ciphertext, and the tag.
     func seal(_ body: Data) throws -> Data {
+        guard Self.canFrame(plaintextCount: body.count) else { throw Pairing.Trouble.sealed }
         let nonce = try ChaChaPoly.Nonce(data: Self.nonce(sent))
         let box = try ChaChaPoly.seal(body, using: sending, nonce: nonce)
+        guard UInt32(exactly: box.combined.count) != nil else { throw Pairing.Trouble.sealed }
         sent += 1
         return box.combined
     }
@@ -418,7 +426,14 @@ public struct RemoteTimer: Codable, Sendable, Equatable {
 
     /// What it reads at `now`, as the presenter's view reads it: minutes and seconds.
     public func reads(at now: Date) -> String {
-        let seconds = max(Int(elapsed + (paused ? 0 : max(now.timeIntervalSince(at), 0))), 0)
+        let delta = paused ? 0 : max(now.timeIntervalSince(at), 0)
+        let raw = elapsed + delta
+        let seconds: Int =
+            if !raw.isFinite || raw <= 0 {
+                0
+            } else {
+                Int(exactly: raw.rounded(.towardZero)) ?? Int.max
+            }
         return String(format: "%ld:%02ld", seconds / 60, seconds % 60)
     }
 }
@@ -450,10 +465,26 @@ struct RemoteMessage: Codable, Sendable, Equatable {
 }
 
 extension NWConnection {
-    /// Send `body` as a frame: the length of it, four bytes big-endian, then it.
+    /// The four-byte big-endian header for a frame of `count` bytes, or nil where `count` does not
+    /// fit in a four-byte unsigned length.
+    static func frameHeader(for count: Int) -> Data? {
+        guard let length = UInt32(exactly: count) else { return nil }
+        return Data([
+            UInt8(length >> 24),
+            UInt8(length >> 16 & 0xff),
+            UInt8(length >> 8 & 0xff),
+            UInt8(length & 0xff),
+        ])
+    }
+
+    /// Send `body` as a frame: the length of it, four bytes big-endian, then it. Cancels the
+    /// connection if `body.count` cannot be framed so a sealed channel never drops a frame and
+    /// desynchronizes its nonces.
     func send(frame body: Data) {
-        let length = UInt32(body.count)
-        var frame = Data([UInt8(length >> 24), UInt8(length >> 16 & 0xff), UInt8(length >> 8 & 0xff), UInt8(length & 0xff)])
+        guard var frame = Self.frameHeader(for: body.count) else {
+            cancel()
+            return
+        }
         frame.append(body)
         send(content: frame, completion: .contentProcessed { _ in })
     }

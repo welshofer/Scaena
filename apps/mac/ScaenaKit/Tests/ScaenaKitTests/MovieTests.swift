@@ -191,6 +191,21 @@ import Testing
     #expect(tall.width == 1080 && tall.height == 1920, "\(tall)")
 }
 
+@Test func movieSizePixelsHandlesNonFiniteAndExtremeCanvasRatios() {
+    let infH = MovieSize.pixels(width: 1280, canvas: CGSize(width: CGFloat(1920), height: CGFloat.infinity))
+    #expect(infH.width == 1280 && infH.height == 2)
+    let nanW = MovieSize.pixels(width: 1280, canvas: CGSize(width: CGFloat.nan, height: CGFloat(1080)))
+    #expect(nanW.width == 1280 && nanW.height == 2)
+    let negH = MovieSize.pixels(width: 1280, canvas: CGSize(width: CGFloat(1920), height: CGFloat(-100)))
+    #expect(negH.width == 1280 && negH.height == 2)
+    let largeSquare = MovieSize.pixels(width: 1280, canvas: CGSize(width: CGFloat(1e308), height: CGFloat(1e308)))
+    #expect(largeSquare.width == 1280 && largeSquare.height == 1280)
+    let overflow = MovieSize.pixels(width: 1280, canvas: CGSize(width: CGFloat(1e-10), height: CGFloat(1e308)))
+    #expect(overflow.width == 1280 && overflow.height == (Int.max & ~1))
+    let huge = MovieSize.pixels(width: 1280, canvas: CGSize(width: CGFloat(1), height: CGFloat(1e30)))
+    #expect(huge.width == 1280 && huge.height == (Int.max & ~1))
+}
+
 /// `seconds` of a 440 Hz tone as a WAV file: mono, 16-bit, 44.1 kHz.
 private func tone(seconds: Double) -> Data {
     let rate = 44_100

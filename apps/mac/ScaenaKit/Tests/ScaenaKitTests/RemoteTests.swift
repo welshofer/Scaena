@@ -600,4 +600,30 @@ private func tried(_ endpoint: NWEndpoint, _ parameters: NWParameters, _ seconds
         #expect(stranger.refused && !stranger.rejoinable, "a code refused joins nothing again")
         other.stop()
     }
+
+    @Test func remoteTimerHandlesExtremeAndNonFiniteElapsed() {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        #expect(RemoteTimer(elapsed: 125.9, paused: true, at: now).reads(at: now) == "2:05")
+        #expect(RemoteTimer(elapsed: 60, paused: false, at: now).reads(at: now.addingTimeInterval(5.4)) == "1:05")
+        #expect(RemoteTimer(elapsed: -5, paused: true, at: now).reads(at: now) == "0:00")
+        #expect(RemoteTimer(elapsed: .nan, paused: true, at: now).reads(at: now) == "0:00")
+        #expect(RemoteTimer(elapsed: .infinity, paused: true, at: now).reads(at: now) == "0:00")
+        #expect(RemoteTimer(elapsed: -.infinity, paused: true, at: now).reads(at: now) == "0:00")
+        let huge = RemoteTimer(elapsed: 1e30, paused: true, at: now).reads(at: now)
+        #expect(huge == String(format: "%ld:%02ld", Int.max / 60, Int.max % 60))
+    }
+
+    @Test func remoteFrameLengthGuardsRejectUnrepresentableSizes() {
+        #expect(NWConnection.frameHeader(for: 0) == Data([0, 0, 0, 0]))
+        #expect(NWConnection.frameHeader(for: 258) == Data([0, 0, 1, 2]))
+        #expect(NWConnection.frameHeader(for: Int(UInt32.max)) == Data([0xff, 0xff, 0xff, 0xff]))
+        #expect(NWConnection.frameHeader(for: -1) == nil)
+        #expect(NWConnection.frameHeader(for: Int(UInt32.max) + 1) == nil)
+        #expect(NWConnection.frameHeader(for: Int.max) == nil)
+        #expect(Sealed.canFrame(plaintextCount: 0))
+        #expect(Sealed.canFrame(plaintextCount: Int(UInt32.max) - 28))
+        #expect(!Sealed.canFrame(plaintextCount: Int(UInt32.max) - 27))
+        #expect(!Sealed.canFrame(plaintextCount: -1))
+        #expect(!Sealed.canFrame(plaintextCount: Int.max))
+    }
 }
