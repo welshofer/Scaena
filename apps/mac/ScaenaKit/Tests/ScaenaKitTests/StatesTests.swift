@@ -144,6 +144,11 @@ private func playing(_ editor: DeckEditor) -> [String] {
     let timed = try #require(try session.cue(state: "morph").bars.first { $0.node == "mf-badge" })
     #expect(timed.delay == 100 && timed.duration == 600 && timed.from == 600 && timed.to == 1200)
     #expect(timed.timing(.delay, by: 2, in: "morph")?.said == nil, "a time that stays as it is")
+    for bad in [Double.nan, .infinity, -.infinity, 1e20] {
+        #expect(timed.timing(.duration, by: bad, in: "morph") == nil)
+        #expect(timed.timing(.delay, by: bad, in: "morph") == nil)
+        #expect(bars.first?.timing(.duration, by: bad, in: "morph") == nil)
+    }
 
     // A preset for emphasis on the title, which enters no state here.
     let offers = try session.motionOffers(state: "morph", node: "mf-title")
@@ -295,6 +300,12 @@ private func playing(_ editor: DeckEditor) -> [String] {
         #expect(marks.first == 0 && (marks.last ?? .infinity) <= scale)
         #expect(zip(marks, marks.dropFirst()).allSatisfy { ($1 - $0) / scale * width >= 47.99 })
     }
+    #expect(Cue.ticks(across: .infinity, width: 300).isEmpty)
+    #expect(Cue.ticks(across: 2000, width: .infinity).isEmpty)
+    #expect(Cue.ticks(across: .nan, width: 300).isEmpty)
+    let huge = Cue.ticks(across: .greatestFiniteMagnitude, width: 10)
+    #expect(!huge.isEmpty && huge.allSatisfy { $0.isFinite })
+    #expect(Cue.ticks(across: 1e30, width: 1e30).count <= 10_001)
 }
 
 /// A rehearsal carries each state's notes as a presenter reads them (SPEC §2.6, lift-up USE-3): the
