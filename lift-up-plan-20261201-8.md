@@ -89,3 +89,23 @@ None selected.
 ## First move
 
 **STAB-1.** Guard non-finite inputs and `Int(exactly:)` conversions in `apps/mac/ScaenaKit/Sources/ScaenaKit/Cues.swift`, verified natively via Xcode Swift Testing.
+
+---
+
+## Burn-Down Execution — Batch 1 (2026-12-01)
+
+- **Run ID:** `478fb1d4-4870-4754-912b-2f040cdd35b0`
+- **Owner / executor:** `gemini-4-neon` (owner-driven bounded batch; host lacks task cancellation for autonomous implementation workers).
+- **Independent reviewer:** `gpt-6.2-astra` (`task(agent_type="code-review")`, distinct from executor).
+- **Pull request:** [#1371](https://github.com/welshofer/Scaena/pull/1371)
+- **Deployment:** None (native Swift library only; no auto-deploy on merge).
+- **Combined-tree native gates:** Xcode 27.2 `swift-gate.sh warnings Cues.swift Views.swift Generator.swift StatesTests.swift ViewsTests.swift GeneratorTests.swift` (0 warnings), `swift-gate.sh test` targeted combined suite (7 passed), `cargo test -p scaena-ffi --test chrome --locked` (2 passed). Full workspace `just check` not run; `.github/workflows/ci.yml` is disabled on this repository.
+
+### Item Manifest
+
+| Item | State | Executor | Reviewer | Reworks | Commit | Acceptance Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `STAB-1` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `7745cc8c9` | Negative control failed on `bar.timing(.duration, by: .nan)` (2 issues); fix guards finite `Cue.ticks` & `Bar.timing` with `Int(exactly:)`; native Xcode Swift Testing green, 0 warnings. |
+| `STAB-2` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 1/2 | `55a58b072` | Negative control failed (4 issues on non-finite pan/zoom & negative `Matches` wrap); rework 1/2 distinguished `!scale.isFinite && percent == 0` from finite `Int.max` overflow; native Xcode Swift Testing green, 0 warnings. |
+| `STAB-3` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `8049d912f` | Negative control failed on `-2.0` wait; fix uses `wholeSeconds` with `Int(exactly: max(0, rounded))`; native Xcode Swift Testing green, 0 warnings. |
+
