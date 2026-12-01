@@ -69,7 +69,7 @@ pub fn grid(deck: &Deck, theme: &Theme, format: Option<&str>) -> Result<Guides, 
     let baselines = match (theme.grid.baseline.map(|p| p as f32), rows.first(), rows.last()) {
         (Some(pitch), Some(first), Some(last)) if pitch.is_finite() && pitch > 0.0 => {
             let (top, bottom) = (first[0], last[1]);
-            let lines = ((bottom - top) / pitch).floor() as usize + 1;
+            let lines = (((bottom - top) / pitch).floor() as usize).saturating_add(1);
             match lines <= BASELINES {
                 // A whole number of pitches from the top margin, as a snapped text's lines are.
                 true => (0..lines).map(|i| top + i as f32 * pitch).collect(),
@@ -349,5 +349,32 @@ mod tests {
         // A square turned a quarter about the origin: x' = -y, y' = x.
         let quarter = bounds([10.0, 20.0, 30.0, 40.0], [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]);
         assert_eq!(quarter, [-60.0, 10.0, 40.0, 30.0]);
+    }
+
+    #[test]
+    fn tiny_baseline_pitch_returns_empty_baselines_without_overflow() {
+        let deck = Deck::from_json(
+            &serde_json::json!({
+                "scaena": scaena_core::FORMAT_VERSION,
+                "canvas": { "width": 1920, "height": 1080 },
+                "nodes": {},
+                "states": [{ "id": "s1" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let with_baseline = |pitch: f64| {
+            let mut doc: serde_json::Value =
+                serde_json::from_str(include_str!("../../../docs/examples/themes/dusk.theme.json")).unwrap();
+            doc["grid"]["baseline"] = serde_json::json!(pitch);
+            Theme::from_json(&doc.to_string()).unwrap()
+        };
+        let normal = grid(&deck, &with_baseline(8.0), None).unwrap();
+        assert!(!normal.baselines.is_empty());
+
+        for pitch in [1e-35_f64, 1e-45_f64, f64::MIN_POSITIVE] {
+            let tiny = grid(&deck, &with_baseline(pitch), None).unwrap();
+            assert!(tiny.baselines.is_empty(), "pitch {pitch}: {:?}", tiny.baselines);
+        }
     }
 }

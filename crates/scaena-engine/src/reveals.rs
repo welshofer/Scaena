@@ -54,8 +54,22 @@ use scaena_core::displaylist::{Path, PathEl};
 
 /// How many cells across the canvas's shorter side.
 const CELLS: f32 = 9.0;
+/// The most reveal cells drawn on one frame (a 16:9 canvas uses 144); pathological aspect ratios
+/// return an empty mask rather than exhausting memory (lift-up 20261201-2 STAB-3).
+const MAX_CELLS: usize = 16_384;
 /// The distance from a cell's middle to its corner, in cells.
 const HALF_DIAGONAL: f32 = core::f32::consts::FRAC_1_SQRT_2;
+
+/// Keeps `path` only when every vertex and control point is finite.
+fn finite_path(path: Path) -> Path {
+    let ok = path.0.iter().all(|el| match *el {
+        PathEl::MoveTo([x, y]) | PathEl::LineTo([x, y]) => x.is_finite() && y.is_finite(),
+        PathEl::QuadTo([x1, y1], [x, y]) => [x1, y1, x, y].iter().all(|v| v.is_finite()),
+        PathEl::CurveTo([x1, y1], [x2, y2], [x, y]) => [x1, y1, x2, y2, x, y].iter().all(|v| v.is_finite()),
+        PathEl::Close => true,
+    });
+    if ok { path } else { Path(Vec::new()) }
+}
 
 /// The shape each cell grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,13 +83,23 @@ pub enum Cell {
 /// as one. With `wave`, the way the wave goes as a unit vector, each cell's shape starts later the
 /// further along that way its middle lies.
 pub fn cells(cell: Cell, wave: Option<[f32; 2]>, p: f32, [w, h]: [f32; 2]) -> Path {
-    let s = w.min(h) / CELLS;
-    let p = p.clamp(0.0, 1.0);
     let mut els = Vec::new();
-    if s.is_nan() || s <= 0.0 {
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && p.is_finite()) {
         return Path(els);
     }
-    let (cols, rows) = ((w / s).ceil() as usize, (h / s).ceil() as usize);
+    let s = w.min(h) / CELLS;
+    let p = p.clamp(0.0, 1.0);
+    if !s.is_finite() || s <= 0.0 {
+        return Path(els);
+    }
+    let (cols_f, rows_f) = ((w / s).ceil(), (h / s).ceil());
+    if !(cols_f.is_finite() && rows_f.is_finite()) || cols_f > MAX_CELLS as f32 || rows_f > MAX_CELLS as f32 {
+        return Path(els);
+    }
+    let (cols, rows) = (cols_f as usize, rows_f as usize);
+    if cols.checked_mul(rows).is_none_or(|total| total > MAX_CELLS) {
+        return Path(els);
+    }
     // What covers a cell whole, in cells: a circle out to its corners, a diamond out to 1.
     let whole = match cell {
         Cell::Circle => HALF_DIAGONAL,
@@ -109,7 +133,7 @@ pub fn cells(cell: Cell, wave: Option<[f32; 2]>, p: f32, [w, h]: [f32; 2]) -> Pa
             }
         }
     }
-    Path(els)
+    finite_path(Path(els))
 }
 
 /// How far along the way `way` a point lies on a canvas `size` big: 0 at the edge it starts from,
@@ -129,6 +153,9 @@ fn along(way: [f32; 2], [x, y]: [f32; 2], [w, h]: [f32; 2]) -> f32 {
 /// shows first, as Inferno's does; at three o'clock for `up`, at six for `right`, and at nine for
 /// `down`.
 pub fn radial(way: [f32; 2], p: f32, [w, h]: [f32; 2]) -> Path {
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && p.is_finite()) {
+        return Path(Vec::new());
+    }
     let p = p.clamp(0.0, 1.0);
     if p <= 0.0 {
         return Path(Vec::new());
@@ -141,7 +168,10 @@ pub fn radial(way: [f32; 2], p: f32, [w, h]: [f32; 2]) -> Path {
     };
     // Past the corners by a margin, so a cubic's chord between its ends never cuts one off.
     let reach = libm::hypotf(w, h) / 2.0 * 1.1;
-    arc([w / 2.0, h / 2.0], 0.0, reach, start, start + p)
+    if !reach.is_finite() {
+        return Path(Vec::new());
+    }
+    finite_path(arc([w / 2.0, h / 2.0], 0.0, reach, start, start + p))
 }
 
 #[cfg(test)]
@@ -279,5 +309,36 @@ mod tests {
         assert!(inside(&hand, [w / 2.0 - 40.0, h - 40.0]) && !inside(&hand, [w / 2.0 + 40.0, h - 40.0]));
         let hand = radial([0.0, 1.0], 0.125, SIZE);
         assert!(inside(&hand, [40.0, h / 2.0 - 40.0]) && !inside(&hand, [40.0, h / 2.0 + 40.0]));
+    }
+
+    #[test]
+    fn non_finite_or_degenerate_canvas_returns_empty_mask() {
+        for bad in [
+            [f32::INFINITY, 1080.0],
+            [1920.0, f32::INFINITY],
+            [f32::NAN, 1080.0],
+            [0.0, 1080.0],
+            [-10.0, 1080.0],
+            [1e30, 1e-35],
+            [1e30, 9.0],
+            [f32::MAX, f32::MAX],
+        ] {
+            assert!(cells(Cell::Circle, Some(LEFT), 0.5, bad).0.is_empty(), "{bad:?}");
+            assert!(cells(Cell::Diamond, None, 1.0, bad).0.is_empty(), "{bad:?}");
+        }
+        for bad_p in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(cells(Cell::Circle, None, bad_p, SIZE).0.is_empty(), "{bad_p}");
+            assert!(radial(LEFT, bad_p, SIZE).0.is_empty(), "{bad_p}");
+        }
+        for bad in [
+            [f32::INFINITY, 1080.0],
+            [f32::NAN, 1080.0],
+            [0.0, 1080.0],
+            [-10.0, 1080.0],
+            [f32::MAX, f32::MAX],
+            [f32::MAX, 1.0],
+        ] {
+            assert!(radial(LEFT, 0.25, bad).0.is_empty(), "{bad:?}");
+        }
     }
 }
