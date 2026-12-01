@@ -83,3 +83,23 @@ None selected.
 ## First move
 
 **STAB-1.** `clipboard::class_named` slices `&html[..4096]` before checking `is_char_boundary`, panicking immediately when multi-byte UTF-8 straddles byte 4096 in pasted HTML. Two-line fix with direct unit test.
+
+---
+
+## Burn-Down Execution — Batch 1 (2026-12-01)
+
+- **Run ID:** `6230f184-79ae-4a9a-a34d-53d738beaf50`
+- **Owner / executor:** `gemini-4-neon` (owner-driven bounded batch; host lacks task cancellation for autonomous implementation workers).
+- **Independent reviewer:** `gpt-6.2-astra` (`task(agent_type="code-review")`, distinct from executor).
+- **Pull request:** [#1367](https://github.com/welshofer/Scaena/pull/1367)
+- **Deployment:** None (library crates only; no auto-deploy on merge).
+- **Combined-tree gates:** `cargo test -p scaena-ops --lib --test stock --test pictures --test maps --locked` (73 passed), `cargo test -p scaena-wasm --test sorts --locked` (2 passed), `cargo clippy -p scaena-ops --all-targets --locked -- -D warnings`, `cargo clippy -p scaena-ops --target wasm32-unknown-unknown --no-default-features --locked -- -D warnings`, `cargo fmt --check`. Full workspace `just check` not run; `.github/workflows/ci.yml` is disabled on this repository.
+
+### Item Manifest
+
+| Item | State | Executor | Reviewer | Reworks | Commit | Acceptance Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `STAB-1` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `8db55012e` | Negative control panicked at `clipboard.rs:270:21` on byte 4096 inside `'é'`; fix computes char boundary on `html` before slicing; `clipboard::tests` green. |
+| `STAB-2` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 1/2 | `4faa032a7` | Negative control failed (`zero_view.frame().0 == 1.0`); rework 1/2 also rejects tiny views rounding to zero serialized `/view` width/height; `ink::tests` (4/4) green. |
+| `STAB-3` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `7d35924bb` | Negative control produced `"up ∞"` on `base: 0.0` and accepted `[NaN, 0, 200, 200]` in `maps::aiming`; fix enforces positive finite bases/ratios and finite positive rounded boxes; `stock`/`pictures`/`maps` tests (12/12) green. |
+
