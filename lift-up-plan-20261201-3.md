@@ -83,3 +83,13 @@ None selected.
 ## First move
 
 **STAB-1.** `NumberFormat::format` panics inside `Decimal::of` (`expect("exponent form")`) on any finite value above `f64::MAX / 100` (e.g. `1e307`) formatted as a percentage. Localized Decimal-exponent shift fallback matching `Kind::Si`/`Kind::Compact`.
+
+## Burn-Down Checkpoints & Final Manifest (Round 3 Batch 1, 2026-12-01)
+
+- **Run ledger:** `~/.copilot/session-state/66c9c28e-da9c-4f3b-a2c7-f3a81d1c98ad/files/run-20261201-3.json` (`run_id`: `3597e323-47a0-435e-ba20-f4ff616f6552`)
+- **Mode & grant:** `bounded` (60 min total, 30 min/item, 3 items/batch, 2 reworks/item, 800 changed source lines/item, 10 min checkpoints); owner/executor `gemini-4-neon`; independent reviewer `gpt-6.2-astra`. Edit, publish, and merge authorized; deploy not requested.
+- **Outcome (3/3 Batch 1 items shipped via PR #1366, 0 reworks each):**
+  - `STAB-1` (`c0043d771`, 0 reworks, approved r1): `NumberFormat` `Kind::Percent` shifts `Decimal.exp` by `+2` when `x * 100.0` overflows `f64`; negative control panicked at `format.rs:248:49`.
+  - `STAB-2` (`7c97bf16d`, 0 reworks, approved r1): `lists::redrawn` uses `u64` + `checked_sub`/`saturating_add` and `lists::drawn` uses `usize::try_from`; negative control panicked at `lists.rs:210:53`.
+  - `PERF-1` (`e21d85c4d`, 0 reworks, approved r1): `transform::compute` `"distinct"` uses `HashSet` over borrowed keys (20k distinct rows: 2.23s → 0.02s, >110× faster).
+- **Combined-tree gates (on `e21d85c4d`, 06:20Z):** `cargo fmt --check`, `cargo test -p scaena-core --locked` + `cargo test -p scaena-wasm --test sorts --locked` (525 passed, 0 failed), native + `wasm32` clippy `-D warnings` all green. Full `just check` not run; `.github/workflows/ci.yml` is disabled; no auto-deploy on merge.
