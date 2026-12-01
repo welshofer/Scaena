@@ -585,7 +585,22 @@ impl NumberFormat {
         match self.kind {
             Kind::Fixed => (fixed(x, p), String::new()),
             Kind::Integer => (fixed(x, 0), String::new()),
-            Kind::Percent => (fixed(x * 100.0, p), locale.percent.into()),
+            Kind::Percent => {
+                let scaled = x * 100.0;
+                let body = if scaled.is_finite() {
+                    fixed(scaled, p)
+                } else {
+                    let n = exponent_of(x)
+                        .saturating_add(1)
+                        .saturating_add(i32::try_from(p).unwrap_or(i32::MAX))
+                        .saturating_add(2);
+                    let d = Decimal::round_significant(x, n);
+                    let shifted = Decimal { exp: d.exp + 2, ..d };
+                    let (int, frac) = shifted.fixed(p);
+                    self.join(&int, &frac, locale)
+                };
+                (body, locale.percent.into())
+            }
             Kind::Exponent => {
                 let d = Decimal::round_significant(x, p as i32 + 1);
                 (self.exponent(&d, p, locale), String::new())
@@ -1186,6 +1201,21 @@ mod tests {
         assert_eq!(ticks(&capped, &[0.0005]), ["0.1%"]);
         let plain = NumberFormat::plain().for_ticks(0.1, 0.3);
         assert_eq!(ticks(&plain, &[0.1 + 0.2]), ["0.3"]);
+    }
+
+    #[test]
+    fn percent_formatting_handles_huge_finite_values_without_overflow_panic() {
+        let en = Locale::of(None);
+        let de = Locale::of(Some("de"));
+        let fixed_1e307 = NumberFormat::parse(".0f").unwrap().format(1e307, en);
+        let big = NumberFormat::parse(".1%").unwrap().format(1e307, en);
+        assert_eq!(big, format!("{fixed_1e307}00.0%"));
+
+        let neg = NumberFormat::parse(".2~%").unwrap().format(-1e307, en);
+        assert_eq!(neg, format!("\u{2212}{fixed_1e307}00%"));
+
+        let max = NumberFormat::parse(",.0%").unwrap().format(f64::MAX, de);
+        assert!(max.starts_with("17.976.931") && max.ends_with("\u{a0}%"), "{max}");
     }
 
     #[test]

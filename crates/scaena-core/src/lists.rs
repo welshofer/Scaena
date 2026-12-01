@@ -40,7 +40,8 @@ pub fn paragraphs(text: &str) -> Vec<Range<usize>> {
 /// one, or the first and the last of a run, counted from 1 as written, as far as there are any;
 /// all where it says none.
 pub fn drawn(paragraphs: Option<&serde_json::Value>, count: usize) -> Range<usize> {
-    let index = |v: &serde_json::Value| v.as_u64().map(|n| (n as usize).clamp(1, count.max(1)));
+    let index =
+        |v: &serde_json::Value| v.as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX).clamp(1, count.max(1)));
     let (first, last) = match paragraphs {
         Some(serde_json::Value::Array(span)) if span.len() == 2 => match (index(&span[0]), index(&span[1])) {
             (Some(a), Some(b)) => (a, b),
@@ -189,25 +190,25 @@ pub fn redrawn(
     range: Range<usize>,
     text: &str,
 ) -> Option<serde_json::Value> {
-    let index = |v: &serde_json::Value| v.as_u64().filter(|&n| n >= 1).map(|n| n as usize - 1);
+    let index = |v: &serde_json::Value| v.as_u64().and_then(|n| n.checked_sub(1));
     let (a, b, one) = match paragraphs {
         serde_json::Value::Array(span) if span.len() == 2 => (index(&span[0])?, index(&span[1])?, false),
         n => (index(n)?, index(n)?, true),
     };
     let before = self::paragraphs(written);
-    let first = before.iter().position(|p| range.start <= p.end).unwrap_or(before.len() - 1);
-    let last = before.iter().position(|p| range.end <= p.end).unwrap_or(before.len() - 1);
-    let typed = self::paragraphs(text).len();
+    let first = before.iter().position(|p| range.start <= p.end).unwrap_or(before.len() - 1) as u64;
+    let last = before.iter().position(|p| range.end <= p.end).unwrap_or(before.len() - 1) as u64;
+    let typed = self::paragraphs(text).len() as u64;
     // Where paragraph `q` is once edited: its place among the paragraphs the edit leaves where
     // it touched `q`, the last of them where a span ends on the last it touched.
-    let moved = |q: usize, end: bool| match q {
+    let moved = |q: u64, end: bool| match q {
         q if q < first => q,
-        q if q > last => q - (last + 1) + first + typed,
-        q if end && q == last => first + typed - 1,
-        q => first + (q - first).min(typed - 1),
+        q if q > last => (q - (last + 1)).saturating_add(first).saturating_add(typed),
+        q if end && q == last => first.saturating_add(typed - 1),
+        q => first.saturating_add((q - first).min(typed - 1)),
     };
-    let (a, b) = (moved(a, false), moved(b, true));
-    Some(if one && a == b { serde_json::Value::from(a + 1) } else { serde_json::Value::from(vec![a + 1, b + 1]) })
+    let (a, b) = (moved(a, false).saturating_add(1), moved(b, true).saturating_add(1));
+    Some(if one && a == b { serde_json::Value::from(a) } else { serde_json::Value::from(vec![a, b]) })
 }
 
 /// The paragraphs each step of a build by bullet draws (PLAN 2.129), drawn again, where `steps`
@@ -413,6 +414,11 @@ mod tests {
         assert_eq!(refocused(&json!([2]), text, 7..7, "\nmore"), Some(json!([[2, 3]])));
         assert_eq!(refocused(&json!(2), text, 0..0, "x"), None);
         assert_eq!(refocused(&json!([0]), text, 0..0, "x"), None);
+        // Huge u64 spans saturate cleanly without overflow/underflow on 32/64-bit (lift-up 20261201-3 STAB-2).
+        assert_eq!(redrawn(&json!(u64::MAX), text, 0..0, "zero\n"), Some(json!(u64::MAX)));
+        assert_eq!(redrawn(&json!([1, u64::MAX]), text, 0..0, "a\nb\n"), Some(json!([1, u64::MAX])));
+        assert_eq!(redrawn(&json!(4_294_967_296_u64), text, 0..0, "zero\n"), Some(json!(4_294_967_297_u64)));
+        assert_eq!(drawn(Some(&json!(4_294_967_296_u64)), 3), 2..3);
     }
 
     #[test]
