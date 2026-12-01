@@ -2865,11 +2865,25 @@ impl Session {
         self.shading = None;
         let dl = self.viewed(state, t_ms)?;
         let scale = width as f32 / dl.viewport[0];
+        let (w, h) = ((dl.viewport[0] * scale).round(), (dl.viewport[1] * scale).round());
+        if !(scale.is_finite()
+            && scale > 0.0
+            && (1.0..=f32::from(u16::MAX)).contains(&w)
+            && (1.0..=f32::from(u16::MAX)).contains(&h)
+            && u64::from(w as u16) * u64::from(h as u16) <= scaena_paint::MAX_PIXELS)
+        {
+            return Err(PaintError::Size(w, h).into());
+        }
         let mut shaders = Vec::new();
         for spec in scaena_paint::shader_specs(&dl, scale)? {
             if let Some(job) = spec.job().map_err(PaintError::from)? {
-                let [_, _, w, h] = job.bbox();
-                shaders.push(Shader { spec, job, pixels: vec![0; w as usize * h as usize * 4] });
+                let [_, _, bw, bh] = job.bbox();
+                let pixels = u64::from(bw) * u64::from(bh);
+                if pixels > scaena_paint::MAX_PIXELS {
+                    return Err(PaintError::Size(bw as f32, bh as f32).into());
+                }
+                let bytes = usize::try_from(pixels * 4).map_err(|_| PaintError::Size(bw as f32, bh as f32))?;
+                shaders.push(Shader { spec, job, pixels: vec![0; bytes] });
             }
         }
         let count = shaders.len();
@@ -2946,10 +2960,15 @@ pub fn shader_rows(spec: &[u8], first: u32, rows: u32) -> Result<Vec<u8>, Error>
     let job =
         spec.job().map_err(PaintError::from)?.ok_or_else(|| Error::Shading("the shader covers no pixel".into()))?;
     let [_, _, w, h] = job.bbox();
+    if u64::from(w) * u64::from(h) > scaena_paint::MAX_PIXELS {
+        return Err(PaintError::Size(w as f32, h as f32).into());
+    }
     if first.checked_add(rows).is_none_or(|end| end > h) {
         return Err(Error::Shading(format!("the shader has {h} rows; {rows} from row {first} are not all in it")));
     }
-    let mut out = vec![0; rows as usize * w as usize * 4];
+    let bytes =
+        usize::try_from(u64::from(rows) * u64::from(w) * 4).map_err(|_| PaintError::Size(w as f32, rows as f32))?;
+    let mut out = vec![0; bytes];
     job.render_rows(first, &mut out);
     Ok(out)
 }
@@ -3763,6 +3782,35 @@ mod tests {
         let spec = s.shader_spec(0).unwrap();
         assert!(matches!(shader_rows(&spec, first + rows, 1), Err(Error::Shading(_))));
         assert!(matches!(shader_rows(&spec[..spec.len() / 2], 0, 1), Err(Error::Paint(PaintError::Shader(_)))));
+    }
+
+    #[cfg(feature = "cpu")]
+    #[test]
+    fn oversized_shading_and_shader_rows_are_refused_before_allocating() {
+        let mut s = torture();
+        // 10000 × 5625 = 56.25M pixels > MAX_PIXELS (33.55M); refused before holding or allocating.
+        assert!(matches!(s.shading("images", f64::INFINITY, 10_000), Err(Error::Paint(PaintError::Size(_, _)))));
+        assert!(matches!(s.shading("shaders", f64::INFINITY, 10_000), Err(Error::Paint(PaintError::Size(_, _)))));
+        assert!(matches!(s.shading("shaders", f64::INFINITY, 0), Err(Error::Paint(PaintError::Size(_, _)))));
+
+        // A Spec whose shader box exceeds MAX_PIXELS is refused before allocating rows.
+        let huge_spec = scaena_core::shader::Spec {
+            op: scaena_core::displaylist::Op::Shader {
+                rect: [0.0, 0.0, 8192.0, 4097.0],
+                kind: scaena_core::displaylist::ShaderKind::Grain,
+                seed: 1,
+                t: 0.0,
+                palette: vec![
+                    scaena_core::displaylist::Color([0, 0, 0, 255]),
+                    scaena_core::displaylist::Color([255, 255, 255, 255]),
+                ],
+                params: Default::default(),
+            },
+            device: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            size: [8192, 4097],
+        };
+        let bytes = huge_spec.to_bytes().unwrap();
+        assert!(matches!(shader_rows(&bytes, 0, 1), Err(Error::Paint(PaintError::Size(_, _)))));
     }
 
     /// A frame held for its shaders' rows is painted with the files it was drawn with (PLAN
