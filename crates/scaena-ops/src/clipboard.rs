@@ -267,8 +267,8 @@ impl Hints {
 /// `<pre>` or a `<code>`: `language-rust`, `lang-py`, `highlight-source-js`, or `hljs python`.
 fn class_named(html: &str) -> Option<String> {
     // A clipboard's HTML is a fragment: what names the language stands near its start.
-    let head = &html[..html.len().min(4096)];
-    let head = &head[..(0..=head.len()).rev().find(|&i| head.is_char_boundary(i)).unwrap_or(0)];
+    let cut = (0..=html.len().min(4096)).rev().find(|&i| html.is_char_boundary(i)).unwrap_or(0);
+    let head = &html[..cut];
     head.match_indices("class=").find_map(|(at, _)| {
         let rest = &head[at + 6..];
         let quote = rest.chars().next().filter(|q| matches!(q, '"' | '\''))?;
@@ -850,5 +850,10 @@ mod tests {
         assert_eq!(class_named(r#"<p class="lead">Words</p>"#), None);
         assert_eq!(class_named("<p>no class</p>"), None);
         assert_eq!(class_named(&format!("<p class=\"{}", "é".repeat(5000))), None, "cut on a character's boundary");
+        assert_eq!(class_named(&format!("<p  class=\"{}", "é".repeat(5000))), None, "cut mid-UTF-8 character");
+        assert_eq!(
+            class_named(&format!("<pre class=\"language-rust\">{}</pre>", "é".repeat(5000))).as_deref(),
+            Some("rust")
+        );
     }
 }

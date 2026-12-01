@@ -151,7 +151,7 @@ pub fn aiming(b: &Bundle, aim: &Aim) -> Result<Target, OpsError> {
             "`{state}` has no empty place for a picture: say which image it goes in, or the box a new one takes"
         ))
     })?;
-    if !(rect[2] > 0.0 && rect[3] > 0.0) {
+    if !(rect.iter().all(|v| v.is_finite()) && rect[2].round() > 0.0 && rect[3].round() > 0.0) {
         return Err(OpsError::new("a map's box needs room in it"));
     }
     Ok(Target { state, node: None, slot: None, rect, style, lang })
@@ -246,7 +246,13 @@ pub fn mapped(b: &Bundle, target: &Target, fetch: &Fetch) -> Result<Mapped, OpsE
             let id = fresh(deck, "map");
             let at = match &target.slot {
                 Some(slot) => json!({ "in": slot }),
-                None => json!({ "rect": target.rect.map(|v| v.round()) }),
+                None => {
+                    let rounded = target.rect.map(f32::round);
+                    if !(rounded.iter().all(|v| v.is_finite()) && rounded[2] > 0.0 && rounded[3] > 0.0) {
+                        return Err(OpsError::new("a map's box needs room in it"));
+                    }
+                    json!({ "rect": rounded })
+                }
             };
             let node = json!({ "type": "image", "src": src, "fetched": fetched, "pin": pin, "at": at });
             let parsed: scaena_core::document::Node = serde_json::from_value(node.clone()).context("the map")?;

@@ -114,7 +114,11 @@ pub fn adding(b: &Bundle, bytes: &[u8], picture: &Picture) -> Result<(Added, Opt
         };
         let at = match (&waiting, picture.at) {
             (Some(place), _) => json!({ "in": place.slot }),
-            (None, Some(rect)) if rect[2] > 0.0 && rect[3] > 0.0 => json!({ "rect": rect.map(|v| v.round()) }),
+            (None, Some(rect))
+                if rect.iter().all(|v| v.is_finite()) && rect[2].round() > 0.0 && rect[3].round() > 0.0 =>
+            {
+                json!({ "rect": rect.map(f32::round) })
+            }
             (None, Some(_)) => return Err(OpsError::new("a picture's box needs room in it")),
             (None, None) => {
                 return Err(OpsError::new(format!(
