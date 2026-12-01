@@ -77,3 +77,19 @@ private func read(_ data: Data, at x: Int, _ y: Int) throws -> (kind: String?, p
 @Test func whatIsNoPictureIsSaidToBeSo() {
     #expect(throws: ScaenaError.self) { try ScaenaSession.picture(Data("GIF89a".utf8)) }
 }
+
+@Test func pictureSizeFittedHandlesDegenerateAndExtremeDimensions() {
+    let zero = PictureSize(width: 0, height: 0, largest: -1).fitted
+    #expect(zero.width == 0 && zero.height == 0)
+    let negLargest = PictureSize(width: 100, height: 50, largest: 0).fitted
+    #expect(negLargest.width == 100 && negLargest.height == 50)
+    let zeroHeight = PictureSize(width: 9000, height: 0, largest: 8192).fitted
+    #expect(zeroHeight.width == 8192 && zeroHeight.height == 1)
+    let huge = PictureSize(width: Int.max, height: Int.max, largest: Int.max - 1).fitted
+    #expect(huge.width == Int.max - 1 && huge.height == Int.max - 1)
+    let unequal = PictureSize(width: Int.max, height: Int.max - 500, largest: Int.max - 1).fitted
+    #expect(unequal.width == Int.max - 1 && unequal.height == Int.max - 501)
+    let narrow = PictureSize(width: Int.max, height: 10, largest: 8192).fitted
+    #expect(narrow.width == 8192 && narrow.height == 1)
+}
+

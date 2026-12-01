@@ -114,8 +114,17 @@ public enum MovieSize {
     /// the writer makes it from the painter's frame.
     public static func pixels(width: Int, canvas: CGSize) -> (width: Int, height: Int) {
         let even = max(2, width & ~1)
-        guard canvas.width > 0 else { return (even, 2) }
-        let high = Int((canvas.height * Double(even) / canvas.width).rounded())
+        guard canvas.width.isFinite, canvas.height.isFinite, canvas.width > 0, canvas.height > 0 else {
+            return (even, 2)
+        }
+        let product = Double(canvas.height) * Double(even)
+        let raw =
+            product.isFinite
+            ? (product / Double(canvas.width))
+            : (Double(canvas.height) / Double(canvas.width)) * Double(even)
+        let scaled = raw.rounded()
+        guard scaled.isFinite else { return (even, Int.max & ~1) }
+        let high = Int(exactly: scaled) ?? Int.max
         return (even, max(2, high & ~1))
     }
 }

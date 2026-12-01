@@ -26,10 +26,18 @@ public struct PictureSize: Decodable, Equatable, Sendable {
     /// proportion, as `Pasteboard.smaller` makes it.
     public var fitted: (width: Int, height: Int) {
         guard !fits else { return (width, height) }
-        let scale = Double(largest) / Double(max(width, height))
-        return (
-            max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded()))
-        )
+        let longest = max(width, height)
+        guard longest > 0, largest > 0 else {
+            return (max(width, 0), max(height, 0))
+        }
+        func scale(_ side: Int) -> Int {
+            guard side > 0 else { return 1 }
+            if side == longest { return largest }
+            let (q, r) = longest.dividingFullWidth(side.multipliedFullWidth(by: largest))
+            let rounded = r >= longest - r ? q + 1 : q
+            return max(1, rounded)
+        }
+        return (scale(width), scale(height))
     }
 }
 
