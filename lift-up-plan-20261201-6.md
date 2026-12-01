@@ -85,3 +85,23 @@ None selected.
 ## First move
 
 **SEC-1.** Fix `carried()` `None == None` credential forwarding, `origin()` empty-port/scheme parsing, and `resolves_public()` empty-DNS acceptance in `crates/scaena-cli/src/sources.rs`.
+
+---
+
+## Burn-Down Execution — Batch 1 (2026-12-01)
+
+- **Run ID:** `bb9a1ab1-4eca-4d31-9d5d-69b6bf2cee58`
+- **Owner / executor:** `gemini-4-neon` (owner-driven bounded batch; host lacks task cancellation for autonomous implementation workers).
+- **Independent reviewer:** `gpt-6.2-astra` (`task(agent_type="code-review")`, distinct from executor).
+- **Pull request:** [#1369](https://github.com/welshofer/Scaena/pull/1369)
+- **Deployment:** None (CLI/session crates only; no auto-deploy on merge).
+- **Combined-tree gates:** `cargo test -p scaena-cli --bin scaena --locked sources::tests` (3 passed), `cargo test -p scaena-session --lib --locked shad` (3 passed), `cargo test -p scaena-wasm --test sorts --locked` (2 passed), `cargo clippy -p scaena-cli --bin scaena --tests --locked -- -D warnings`, `cargo clippy -p scaena-session --all-targets --locked -- -D warnings`, `cargo clippy -p scaena-session --target wasm32-unknown-unknown --no-default-features --features cpu,editor --locked -- -D warnings`, `cargo fmt --check`. Full workspace `just check` not run; `.github/workflows/ci.yml` is disabled on this repository.
+
+### Item Manifest
+
+| Item | State | Executor | Reviewer | Reworks | Commit / WIP | Acceptance Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SEC-1` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 1/2 | `af29e290d` | Negative control leaked credentials on `("relative/a", "relative/b")`; rework 1/2 parsed IPv6 bracketed literals via `std::net::Ipv6Addr`; `sources::tests` (3/3) green. |
+| `SEC-2` | `blocked` | `gemini-4-neon` | `gpt-6.2-astra` | 2/2 | `refs/wip/lift-up-20261201-6-SEC-2` (`325f48152`) | Blocked at 2/2 rework limit: directory-handle-pinned `openat` confinement across parent directories + non-Unix file identity requires design/dependency review beyond bounded no-new-dependency scope. WIP preserved; worktree clean. |
+| `STAB-1` | `merged` | `gemini-4-neon` | `gpt-6.2-astra` | 0/2 | `8aacc06a0` | Negative control succeeded (`Ok(0)`) at `width = 10_000` (`56.25 MP > MAX_PIXELS`); fix enforces `MAX_PIXELS` before allocating in `Session::shading` and `shader_rows`; `shad` tests (3/3) green. |
+
