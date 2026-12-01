@@ -60,7 +60,10 @@ public struct Zoom: Equatable, Sendable {
 
     /// How large the slide is drawn against its actual size, a point to a canvas unit, in percent:
     /// what the Zoom menu says, whatever the desk.
-    public var percent: Int { Int((Double(scale) * 100).rounded()) }
+    public var percent: Int {
+        let pct = (Double(scale) * 100).rounded()
+        return pct.isFinite ? (Int(exactly: max(0, pct)) ?? Int.max) : 0
+    }
 
     /// The level that draws the slide `actual` times its own size: 1 a point to a canvas unit.
     private func closeness(_ actual: Double) -> Double {
@@ -122,8 +125,9 @@ public struct Zoom: Equatable, Sendable {
     /// As close as `z`, from the slide fitted to eight times as large, point `about` on the desk
     /// staying where it is: the pointer's, the fingers', or the middle of what shows.
     public mutating func zoom(to z: Double, about: CGPoint? = nil) {
-        guard z > 0, canvas.width > 0, canvas.height > 0 else { return }
+        guard z.isFinite, z > 0, canvas.width > 0, canvas.height > 0 else { return }
         let a = about ?? CGPoint(x: visible.midX, y: visible.midY)
+        guard a.x.isFinite, a.y.isFinite else { return }
         let before = max(scale, 1e-9)
         let at = CGPoint(x: (a.x - origin.x) / before, y: (a.y - origin.y) / before)
         level = min(Self.most, max(1, z))
@@ -145,7 +149,7 @@ public struct Zoom: Equatable, Sendable {
     /// which it cannot where the whole slide shows.
     @discardableResult
     public mutating func pan(by: CGVector) -> Bool {
-        guard pans else { return false }
+        guard pans, by.dx.isFinite, by.dy.isFinite else { return false }
         corner = CGPoint(x: corner.x - by.dx, y: corner.y - by.dy)
         settle()
         return true
@@ -330,14 +334,16 @@ public struct Matches: Equatable, Sendable {
     public func next(after now: Int?) -> Int? {
         guard !all.isEmpty else { return nil }
         guard let now else { return 0 }
-        return (now + 1) % all.count
+        let n = all.count
+        return ((now % n) + n + 1) % n
     }
 
     /// The match before `now`, or the last, round to the end before the first.
     public func previous(before now: Int?) -> Int? {
         guard !all.isEmpty else { return nil }
         guard let now else { return all.count - 1 }
-        return (now - 1 + all.count) % all.count
+        let n = all.count
+        return ((now % n) + n - 1) % n
     }
 }
 

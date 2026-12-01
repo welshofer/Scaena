@@ -769,3 +769,12 @@ private actor Once {
     #expect(away.steps.map(\.step) == ["add"], "the file parsed off the main actor: \(away.steps)")
     #expect(away.steps.allSatisfy { !$0.main }, "parsed on the main thread: \(away.steps)")
 }
+
+@Test func retryingFormatsExtremeAndNegativeWaitsWithoutTrapping() {
+    #expect(GeneratingStep.retrying(seconds: 5.6, tried: 0).words.contains("in 6 s"))
+    #expect(GeneratingStep.retrying(seconds: -2.0, tried: 0).words.contains("in 0 s"))
+    #expect(GeneratingStep.retrying(seconds: .nan, tried: 0).words.contains("in 0 s"))
+    #expect(GeneratingStep.retrying(seconds: .infinity, tried: 0).words.contains("in 0 s"))
+    #expect(GeneratingStep.retrying(seconds: -.infinity, tried: 0).words.contains("in 0 s"))
+    #expect(GeneratingStep.retrying(seconds: 1e30, tried: 0).words.contains("in \(Int.max) s"))
+}

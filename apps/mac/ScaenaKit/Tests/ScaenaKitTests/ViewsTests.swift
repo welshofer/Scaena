@@ -356,6 +356,35 @@ private func alike(_ a: CGRect, _ b: CGRect) -> Bool {
     #expect(Zoom.covered(by: CGRect(x: 0, y: 534, width: 1376, height: 498), desk: offset) == 366)
 }
 
+@Test func zoomAndMatchesStayFiniteAndInBoundsOnExtremeInputs() throws {
+    var zoom = Zoom(canvas: CGSize(width: 1920, height: 1080), desk: CGSize(width: 1016, height: 596))
+    zoom.zoom(to: 2)
+    let before = zoom.slide
+    let p1 = zoom.pan(by: CGVector(dx: CGFloat.nan, dy: 0))
+    let p2 = zoom.pan(by: CGVector(dx: CGFloat.infinity, dy: 0))
+    #expect(!p1 && !p2 && zoom.slide == before)
+    zoom.zoom(to: .infinity)
+    #expect(zoom.level == 2 && zoom.slide == before)
+    zoom.zoom(to: 3, about: CGPoint(x: CGFloat.nan, y: 100))
+    #expect(zoom.level == 2 && zoom.slide == before)
+    let infDesk = Zoom(
+        canvas: CGSize(width: 1920, height: 1080), desk: CGSize(width: CGFloat.infinity, height: CGFloat.infinity))
+    #expect(!infDesk.scale.isFinite && infDesk.percent == 0)
+    let hugeDesk = Zoom(canvas: CGSize(width: 1920, height: 1080), desk: CGSize(width: 1e30, height: 1e30))
+    #expect(hugeDesk.scale.isFinite && hugeDesk.percent == Int.max)
+
+    let session = try ScaenaSession(directory: b1)
+    let matches = Matches(try session.find("Scaena"))
+    let count = matches.all.count
+    #expect(count >= 4)
+    for bad in [-5, -1, Int.min, Int.max] {
+        let next = try #require(matches.next(after: bad))
+        let prev = try #require(matches.previous(before: bad))
+        #expect((0..<count).contains(next), "next(\(bad)) = \(next)")
+        #expect((0..<count).contains(prev), "prev(\(bad)) = \(prev)")
+    }
+}
+
 #if os(iOS)
 /// The keyboard's end frame, the screen's, against a desk in a window offset on the screen, as a
 /// Stage Manager window stands: converted through the window's screen (lift-up 20261110).

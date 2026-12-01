@@ -265,7 +265,7 @@ public enum GeneratingStep: Equatable, Sendable {
             "The answer was cut short after \(written) slides: asking for the rest of \(slides)…"
         case .unrested(let why): "The rest of the slides did not come back: \(why)"
         case .retrying(let seconds, let tried):
-            "The provider is busy or did not answer: asking again in \(Int(seconds.rounded())) s (try \(tried + 1) of 6)…"
+            "The provider is busy or did not answer: asking again in \(Self.wholeSeconds(seconds)) s (try \(tried + 1) of 6)…"
         case .wrote(let slides, let truncated): "\(slides) slides written\(truncated ? ", the answer cut short" : "")"
         case .painting(let pictures, let model): "Making \(pictures) pictures with \(model)… (a minute or two)"
         case .painted(let pictures, let unmade) where unmade.isEmpty: "\(pictures) pictures made"
@@ -290,6 +290,12 @@ public enum GeneratingStep: Equatable, Sendable {
         case .fitted(let texts): "\(texts) rewritten to fit"
         case .unfitted(let why): "Not rewritten to fit: \(why)"
         }
+    }
+
+    /// Rounded whole seconds for retry status text, clamped non-negative and non-trapping for non-finite or huge waits.
+    private static func wholeSeconds(_ seconds: Double) -> Int {
+        let rounded = seconds.rounded()
+        return rounded.isFinite ? (Int(exactly: max(0, rounded)) ?? Int.max) : 0
     }
 }
 

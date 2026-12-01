@@ -38,27 +38,30 @@ extension Cue {
         /// motion is, or for the transition's end a `set_state`. None where nothing moves: the
         /// transition's start, a spring's end, or a time that stays as it is.
         public func timing(_ part: Part, by ms: Double, in state: String) -> (patch: [JSONValue], said: String)? {
+            guard ms.isFinite, duration.isFinite, delay.isFinite else { return nil }
             let snap = { (v: Double) -> Double in (v / Self.step).rounded() * Self.step }
             guard part == .delay || !sprung else { return nil }
             guard let node, let motion else {
                 let value = max(0, snap(duration + ms))
-                guard part == .duration, value != duration else { return nil }
+                guard part == .duration, value != duration, value.isFinite, let whole = Int(exactly: value) else {
+                    return nil
+                }
                 let op: JSONValue = [
                     "op": "set_state", "id": .string(state), "prop": "transition/duration", "value": .number(value),
                 ]
-                return ([op], "the transition into \(state) lasts \(Int(value)) ms")
+                return ([op], "the transition into \(state) lasts \(whole) ms")
             }
             let was = part == .delay ? delay : duration
             let value = max(part == .duration && motion == "anim" ? Self.step : 0, snap(was + ms))
-            guard value != was else { return nil }
+            guard value != was, value.isFinite, let whole = Int(exactly: value) else { return nil }
             let key = part == .delay ? "delay" : "duration"
             let op: JSONValue = [
                 "op": "time_motion", "node": .string(node), "motion": .string(motion), "state": .string(state),
                 key: .number(value),
             ]
             let unit = units > 1 ? " a unit" : ""
-            guard part == .duration else { return ([op], "\(node)'s \(motion) waits \(Int(value)) ms") }
-            return ([op], "\(node)'s \(motion) lasts \(Int(value)) ms\(unit)")
+            guard part == .duration else { return ([op], "\(node)'s \(motion) waits \(whole) ms") }
+            return ([op], "\(node)'s \(motion) lasts \(whole) ms\(unit)")
         }
     }
 }
@@ -68,10 +71,11 @@ extension Cue {
     /// 3.14), as an animation pane's scale of seconds does: from 0 to `scale`, a round step apart
     /// that keeps the marks some 48 points apart or more, room for each one's time.
     public static func ticks(across scale: Double, width: Double) -> [Double] {
-        guard scale > 0, width > 0 else { return [] }
-        let most = max(1, (width / 48).rounded(.down))
+        guard scale.isFinite, width.isFinite, scale > 0, width > 0 else { return [] }
+        let most = min(max(1, (width / 48).rounded(.down)), 10_000)
         let steps: [Double] = [100, 200, 250, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000]
         let step = steps.first { scale / $0 <= most } ?? (scale / most / 1000).rounded(.up) * 1000
+        guard step.isFinite, step > 0, (scale / step).isFinite, scale / step <= 10_000 else { return [0] }
         return Array(stride(from: 0, through: scale, by: step))
     }
 
