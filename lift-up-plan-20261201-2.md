@@ -94,3 +94,14 @@ None selected.
 ## First move
 
 **STAB-1.** `guides::grid` panics with `attempt to add with overflow` on any theme with a tiny positive `grid.baseline` (e.g. `1e-35`). One-line `saturating_add(1)` fix with zero risk to existing guides and fast local Rust + `wasm32` verification.
+
+## Burn-Down Checkpoints & Final Manifest (Round 2 Batch 1, 2026-12-01)
+
+- **Run ledger:** `~/.copilot/session-state/66c9c28e-da9c-4f3b-a2c7-f3a81d1c98ad/files/run-20261201-2.json` (`run_id`: `65d9657b-8ff6-4be1-9ba7-b24b7311214c`)
+- **Mode & grant:** `bounded` (60 min total, 30 min/item, 3 items/batch, 2 reworks/item, 800 changed source lines/item, 10 min checkpoints); owner/executor `gemini-4-neon`; independent reviewer `gpt-6.2-astra`. Edit, publish, and merge authorized; deploy not requested.
+- **Outcome (3/3 Batch 1 items shipped via PR #1365, 1 remaining planned):**
+  - `STAB-1` (`8c78d4161`, 0 reworks, approved r1): `guides::grid` uses `.saturating_add(1)`; negative control confirmed overflow panic on `1e-35`.
+  - `STAB-2` (`e15272588`, 0 reworks, approved r1): `scale::nice` guards non-finite bounds/steps and widening overflow; negative control confirmed `(1e-320, 2e-320) -> (NaN, NaN)`.
+  - `STAB-3` (`4b1d2f253`, 1 rework, approved r2): `reveals::cells` & `reveals::radial` guard non-finite dimensions/progress, cap cells at `MAX_CELLS = 16_384`, and verify all generated `PathEl` vertices are finite.
+  - `STAB-4` remains `planned` (outside Batch 1's 3-item cap).
+- **Combined-tree gates (on `4b1d2f253`, 06:05Z):** `cargo fmt --check`, `cargo test -p scaena-engine --lib --locked` (122 passed), `cargo test -p scaena-wasm --test sorts --locked` (2 passed), native + `wasm32` clippy `-D warnings` all green. Full `just check` not run; `.github/workflows/ci.yml` is disabled; no auto-deploy on merge.
