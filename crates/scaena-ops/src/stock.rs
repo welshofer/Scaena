@@ -146,6 +146,12 @@ fn checked(series: &Series) -> Result<&scaena_core::fetched::Stock, OpsError> {
         if !(r.close.is_finite() && r.base.is_finite()) {
             return Err(OpsError::new(format!("close {i}: its figures are not numbers")));
         }
+        if r.base <= 0.0 {
+            return Err(OpsError::new(format!("close {i}: its base must be positive")));
+        }
+        if !(r.close / r.base - 1.0).is_finite() {
+            return Err(OpsError::new(format!("close {i}: its change against the base is out of range")));
+        }
         if i > 0 && series.rows[i - 1].time >= r.time {
             return Err(OpsError::new(format!("close {i}: `{}` does not follow the close before it", r.time)));
         }
@@ -223,10 +229,11 @@ pub fn stocking(b: &Bundle, aim: &Aim, series: &Series) -> Result<(Stocked, Opti
             let rect = aim.at.ok_or_else(|| {
                 OpsError::new(format!("`{state}` has no empty place for a chart: say the box a new one takes"))
             })?;
-            if !(rect[2] > 0.0 && rect[3] > 0.0) {
+            let rounded = rect.map(f32::round);
+            if !(rounded.iter().all(|v| v.is_finite()) && rounded[2] > 0.0 && rounded[3] > 0.0) {
                 return Err(OpsError::new("a chart's box needs room in it"));
             }
-            json!({ "rect": rect.map(|v| v.round()) })
+            json!({ "rect": rounded })
         }
     };
     let (first, last) = (&series.rows[0], &series.rows[series.rows.len() - 1]);

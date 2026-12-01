@@ -208,6 +208,62 @@ fn a_stock_in_euros_prints_no_dollar_and_the_bundle_holds_no_key() {
     }
 }
 
+#[test]
+fn non_positive_base_and_non_finite_or_tiny_rects_are_rejected() {
+    let dir = bundle("bounds", "en-US");
+    let b = scaena_ops::open(&dir).unwrap();
+
+    // Baseline: valid series and finite positive box succeed on `revenue` (which has no empty slot).
+    let valid_at = Some([100.0, 100.0, 600.0, 400.0]);
+    let ok_series = series("ACME", "USD", "1m", 10.0, 12.0, 10.0);
+    let png = std::fs::read("../../tests/fixtures/maps/map.png").unwrap();
+    stocking(&b, &Aim { state: Some("revenue".into()), at: valid_at }, &ok_series).unwrap();
+    scaena_ops::pictures::adding(
+        &b,
+        &png,
+        &scaena_ops::pictures::Picture { state: Some("revenue".into()), into: None, at: valid_at, alt: None },
+    )
+    .unwrap();
+    scaena_ops::maps::aiming(&b, &scaena_ops::maps::Aim { state: Some("revenue".into()), into: None, at: valid_at })
+        .unwrap();
+
+    // Non-positive and overflowing price bases are refused by checked().
+    for bad_series in [series("ACME", "USD", "1m", 10.0, 12.0, 0.0), series("ACME", "USD", "1m", 10.0, 12.0, -5.0), {
+        let mut huge = series("ACME", "USD", "1m", 10.0, 12.0, 1.0);
+        huge.rows[0].close = 1e300;
+        huge.rows[0].base = 1e-300;
+        huge
+    }] {
+        let err = stocking(&b, &Aim { state: Some("revenue".into()), at: valid_at }, &bad_series).unwrap_err();
+        assert!(err.to_string().contains("base"), "unexpected error: {err}");
+    }
+
+    // Non-finite or sub-pixel-rounding rects are refused with the box-room error.
+    for bad in [
+        [f32::NAN, 0.0, 200.0, 200.0],
+        [0.0, f32::INFINITY, 200.0, 200.0],
+        [0.0, 0.0, f32::INFINITY, 200.0],
+        [0.0, 0.0, 0.2, 200.0],
+        [0.0, 0.0, 200.0, 0.2],
+    ] {
+        let err = stocking(&b, &Aim { state: Some("revenue".into()), at: Some(bad) }, &ok_series).unwrap_err();
+        assert!(err.to_string().contains("box needs room"), "{bad:?}: {err}");
+        let err = scaena_ops::pictures::adding(
+            &b,
+            &png,
+            &scaena_ops::pictures::Picture { state: Some("revenue".into()), into: None, at: Some(bad), alt: None },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("box needs room"), "{bad:?}: {err}");
+        let err = scaena_ops::maps::aiming(
+            &b,
+            &scaena_ops::maps::Aim { state: Some("revenue".into()), into: None, at: Some(bad) },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("box needs room"), "{bad:?}: {err}");
+    }
+}
+
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
