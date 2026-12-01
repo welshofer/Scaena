@@ -29,8 +29,20 @@ impl Drawing {
     /// alike both ways, and the canvas point its own units' origin falls on.
     fn frame(&self) -> (f32, [f32; 2]) {
         let ([vx, vy, vw, vh], [bx, by, bw, bh]) = (self.view, self.rect);
+        if !(self.view.iter().chain(self.rect.iter()).all(|v| v.is_finite())
+            && vw > 0.0
+            && vh > 0.0
+            && bw > 0.0
+            && bh > 0.0)
+        {
+            return (0.0, [0.0, 0.0]);
+        }
         let s = (bw / vw).min(bh / vh);
-        (s, [bx + (bw - vw * s) / 2.0 - vx * s, by + (bh - vh * s) / 2.0 - vy * s])
+        let origin = [bx + (bw - vw * s) / 2.0 - vx * s, by + (bh - vh * s) / 2.0 - vy * s];
+        if !(s.is_finite() && s > 0.0 && origin[0].is_finite() && origin[1].is_finite()) {
+            return (0.0, [0.0, 0.0]);
+        }
+        (s, origin)
     }
 }
 
@@ -84,16 +96,22 @@ pub fn inking(
     }
     // The drawing's own units: the canvas's for a new one, else as its view draws in its box.
     let (scale, origin) = onto.map_or((1.0, [0.0, 0.0]), Drawing::frame);
-    if !(scale.is_finite() && scale > 0.0) {
+    if !(scale.is_finite() && scale > 0.0 && origin[0].is_finite() && origin[1].is_finite()) {
         return Err(OpsError::new("the drawing has no size to draw in"));
     }
     let own = |[x, y]: [f32; 2]| [(x - origin[0]) / scale, (y - origin[1]) / scale];
     let points: Vec<[f32; 2]> = drawn.into_iter().map(own).collect();
     // Within a pixel of a 1920-wide slide shown at half its size.
     let tolerance = room.within[2].max(1.0) / 960.0 / scale;
+    if !(tolerance.is_finite() && points.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
+        return Err(OpsError::new("the stroke runs past what a drawing can hold"));
+    }
     let (start, curve) = smooth(&points, tolerance);
     let width = onto.map_or_else(|| new_width(theme), |d| d.width);
-    let pad = (width / 2.0 + 1.0) / scale;
+    if !width.is_finite() {
+        return Err(OpsError::new("the drawing has no size to draw in"));
+    }
+    let pad = (width.max(0.0) / 2.0 + 1.0) / scale;
     let [lo, hi] = bounds(start, &curve);
     let mut own_box = [lo[0] - pad, lo[1] - pad, hi[0] + pad, hi[1] + pad];
     if let Some(d) = onto {
@@ -106,9 +124,30 @@ pub fn inking(
     let [x1, y1] = [(origin[0] + own_box[2] * scale).ceil(), (origin[1] + own_box[3] * scale).ceil()];
     let rect = [x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)];
     let view = [(x0 - origin[0]) / scale, (y0 - origin[1]) / scale, rect[2] / scale, rect[3] / scale];
+    let finite_curve = start[0].is_finite()
+        && start[1].is_finite()
+        && curve.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite());
+    if !(pad.is_finite()
+        && finite_curve
+        && own_box.iter().all(|v| v.is_finite())
+        && rect.iter().all(|v| v.is_finite())
+        && view.iter().all(|v| v.is_finite())
+        && rect[2] > 0.0
+        && rect[3] > 0.0
+        && view[2] > 0.0
+        && view[3] > 0.0)
+    {
+        return Err(OpsError::new("the stroke runs past what a drawing can hold"));
+    }
     let places = places(scale);
     let target = room.snap(Snap::Free, rect);
-    let view_json = Value::Array(view.iter().map(|&v| number(v, places)).collect());
+    let view_numbers: Vec<Value> = view.iter().map(|&v| number(v, places)).collect();
+    if !(view_numbers.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+        && view_numbers[2..].iter().all(|v| v.as_f64().is_some_and(|n| n > 0.0)))
+    {
+        return Err(OpsError::new("the drawing has no size to draw in"));
+    }
+    let view_json = Value::Array(view_numbers);
     let written = path(start, &curve, places);
     match onto {
         None => {
@@ -350,5 +389,73 @@ mod tests {
         assert_eq!(number(1080.0, 1), json!(1080));
         assert_eq!(number(10.5, 2), json!(10.5));
         assert_eq!((places(1.0), places(0.5), places(0.05)), (1, 2, 3));
+    }
+
+    #[test]
+    fn degenerate_drawing_and_overflowing_strokes_are_rejected() {
+        use scaena_engine::geometry::By;
+
+        let zero_view = Drawing {
+            id: "d".into(),
+            path: "M0 0".into(),
+            view: [0.0, 0.0, 0.0, 100.0],
+            rect: [0.0, 0.0, 100.0, 100.0],
+            width: 2.0,
+        };
+        assert_eq!(zero_view.frame().0, 0.0);
+        assert_eq!(
+            regrown([0.0, 0.0, 0.0, 100.0], [10.0, 20.0, 100.0, 100.0], [0.0, 0.0, 50.0, 50.0]),
+            [10.0, 20.0, 100.0, 100.0]
+        );
+
+        let nan_origin = Drawing {
+            id: "d".into(),
+            path: "M0 0".into(),
+            view: [f32::NAN, 0.0, 100.0, 100.0],
+            rect: [0.0, 0.0, 100.0, 100.0],
+            width: 2.0,
+        };
+        assert_eq!(nan_origin.frame().0, 0.0);
+
+        let deck: Deck = serde_json::from_value(json!({
+            "scaena": "0.41",
+            "theme": "dusk",
+            "canvas": { "width": 1920, "height": 1080 },
+            "nodes": {},
+            "states": [{ "id": "s1", "layout": "blank" }]
+        }))
+        .unwrap();
+        let theme = Theme::from_json(include_str!("../../../docs/examples/themes/dusk.theme.json")).unwrap();
+        let room = Targets {
+            node: "drawing".into(),
+            by: By::Grid,
+            cell: [0.0, 0.0, 1920.0, 1080.0],
+            columns: vec![],
+            rows: vec![],
+            slots: vec![],
+            flow: vec![],
+            within: [0.0, 0.0, 1920.0, 1080.0],
+            format: None,
+            mirror: None,
+        };
+
+        assert!(inking(&deck, &theme, &room, "s1", &[[10.0, 10.0], [20.0, 20.0]], Some(&zero_view)).is_err());
+        assert!(inking(&deck, &theme, &room, "s1", &[[10.0, 10.0], [20.0, 20.0]], Some(&nan_origin)).is_err());
+        assert!(inking(&deck, &theme, &room, "s1", &[[-2e38, 0.0], [2e38, 0.0]], None).is_err());
+
+        let tiny_view = Drawing {
+            id: "d".into(),
+            path: "M0 0".into(),
+            view: [0.0, 0.0, 0.03125, 0.03125],
+            rect: [0.0, 0.0, 128.0, 128.0],
+            width: 2.0,
+        };
+        assert!(inking(&deck, &theme, &room, "s1", &[[32.0, 32.0], [96.0, 96.0]], Some(&tiny_view)).is_err());
+
+        let normal = inking(&deck, &theme, &room, "s1", &[[100.0, 100.0], [200.0, 150.0]], None).unwrap();
+        assert_eq!(normal.id, "drawing");
+        assert!(normal.cell.iter().all(|v| v.is_finite()));
+        let added_view = normal.patch[0]["node"]["view"].as_array().unwrap();
+        assert!(added_view[2].as_f64().unwrap() > 0.0 && added_view[3].as_f64().unwrap() > 0.0);
     }
 }
