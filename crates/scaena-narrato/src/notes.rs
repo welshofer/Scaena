@@ -457,17 +457,16 @@ pub fn read_all(text: &str, spoken: &[Spoken]) -> Result<Read, String> {
 /// are kept without it where what is left runs to their length (W1's dogfood 17), each sentence
 /// cut said in [`Read::cut`]; else they are not taken, for the figure.
 pub fn read_held(text: &str, spoken: &[Spoken], held: &Held) -> Result<Read, String> {
-    let start = text.find('{').ok_or("the answer holds no JSON object")?;
-    let end = text.rfind('}').ok_or("the answer holds no JSON object")?;
+    let within = crate::answer::json_within(text).ok_or("the answer holds no JSON object")?;
     let value: Value =
-        serde_json::from_str(&text[start..=end]).map_err(|e| format!("the answer is not the JSON asked for: {e}"))?;
+        serde_json::from_str(within).map_err(|e| format!("the answer is not the JSON asked for: {e}"))?;
     let notes = value.get("notes").and_then(Value::as_array).ok_or("the answer has no `notes`")?;
     let mut read = Read::default();
     let mut why: Vec<(usize, Dropped)> = Vec::new();
-    for (slide, said) in notes
-        .iter()
-        .filter_map(|n| Some((n.get("slide")?.as_u64()? as usize, n.get("notes")?.as_str()?.trim().to_string())))
-    {
+    // A number too large for the target names no slide: never narrowed into another's.
+    for (slide, said) in notes.iter().filter_map(|n| {
+        Some((usize::try_from(n.get("slide")?.as_u64()?).ok()?, n.get("notes")?.as_str()?.trim().to_string()))
+    }) {
         let Some(s) = spoken.iter().find(|s| s.slide == slide) else { continue };
         if read.notes.iter().any(|(k, _)| *k == slide) {
             continue;
@@ -859,5 +858,22 @@ mod tests {
         // Every slide's taken: nothing to say.
         assert_eq!(said(&[], &[], &s), None);
         assert_eq!(slides_said(&[2, 4, 6]), "slides 2, 4 and 6");
+    }
+
+    /// An answer whose last `}` comes before its first `{` holds no JSON, never a slice that runs
+    /// backward (lift-up 20261203 STAB-1).
+    #[test]
+    fn an_answer_that_closes_before_it_opens_is_refused() {
+        for text in ["} x {", "}{", "}", "{"] {
+            assert_eq!(read_all(text, &spoken()).err().as_deref(), Some("the answer holds no JSON object"), "{text}");
+        }
+    }
+
+    /// A slide's number too large for the target names no slide, on wasm32 as natively (lift-up
+    /// 20261203 STAB-3).
+    #[test]
+    fn a_slide_number_past_the_target_names_no_slide() {
+        let read = read_all(r#"{"notes":[{"slide":4294967297,"notes":"words"}]}"#, &spoken()).unwrap();
+        assert!(read.notes.is_empty());
     }
 }

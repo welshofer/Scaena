@@ -6,6 +6,7 @@ import plistlib
 import struct
 import sys
 import unittest
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -107,6 +108,52 @@ class TheAccent(unittest.TestCase):
     def test_in_dark_mode_it_reads_as_words_on_the_dark_backgrounds(self):
         for background in ((0, 0, 0), (0x1C, 0x1C, 0x1E)):
             self.assertGreaterEqual(icon.contrast(icon.ACCENT_DARK, background), 4.5, background)
+
+
+class ADamagedPNG(unittest.TestCase):
+    """`unpng` says a damaged PNG is damaged (lift-up 20261203 STAB-2)."""
+
+    ROWS = [[(x * 60, y * 60, 9, 255) for x in range(4)] for y in range(3)]
+
+    @staticmethod
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    def made(self, raw, header=None):
+        header = struct.pack(">IIBBBBB", 4, 3, 8, 6, 0, 0, 0) if header is None else header
+        ihdr = self.chunk(b"IHDR", header) if header else b""
+        return b"\x89PNG\r\n\x1a\n" + ihdr + self.chunk(b"IDAT", zlib.compress(raw)) + self.chunk(b"IEND", b"")
+
+    def raw(self, filter=0):
+        return b"".join(bytes([filter]) + bytes(c for px in row for c in px) for row in self.ROWS)
+
+    def test_a_whole_png_reads_as_before(self):
+        self.assertEqual(icon.unpng(icon.png(self.ROWS, True)), self.ROWS)
+        self.assertEqual(icon.unpng(self.made(self.raw())), self.ROWS)
+        # What follows IEND is not the picture's.
+        self.assertEqual(icon.unpng(icon.png(self.ROWS, True) + b"more after"), self.ROWS)
+
+    def test_each_damage_is_a_value_error(self):
+        whole = icon.png(self.ROWS, True)
+        flipped = bytearray(whole)
+        flipped[-13] ^= 1  # the last byte of IDAT's CRC
+        damaged = {
+            "cut mid-chunk": whole[:60],  # inside IDAT's body
+            "cut in a chunk's length": whole[:35],
+            "a CRC that does not match": bytes(flipped),
+            "pixels before any IHDR": self.made(self.raw(), header=b""),
+            "no IHDR": b"\x89PNG\r\n\x1a\n" + self.chunk(b"IEND", b""),
+            "a short IHDR": self.made(self.raw(), header=b"\0" * 12),
+            "no width": self.made(self.raw(), header=struct.pack(">IIBBBBB", 0, 3, 8, 6, 0, 0, 0)),
+            "a scanline short": self.made(self.raw()[:-17]),
+            "bytes past the last scanline": self.made(self.raw() + b"\0"),
+            "filter 5": self.made(self.raw(filter=5)),
+            "no IDAT": b"\x89PNG\r\n\x1a\n" + self.chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 3, 8, 6, 0, 0, 0)),
+            "IDAT that does not inflate": whole[:33] + self.chunk(b"IDAT", b"not zlib") + self.chunk(b"IEND", b""),
+        }
+        for what, data in damaged.items():
+            with self.subTest(what), self.assertRaises(ValueError):
+                icon.unpng(data)
 
 
 if __name__ == "__main__":
