@@ -251,7 +251,9 @@ pub fn read(text: &str, seen: &[Seen]) -> Result<Vec<Change>, String> {
     let slides = value.get("slides").and_then(Value::as_array).ok_or("the answer has no `slides`")?;
     let mut out: Vec<Change> = Vec::new();
     for asked in slides {
-        let Some(number) = asked.get("slide").and_then(Value::as_u64).map(|n| n as usize) else { continue };
+        let Some(number) = asked.get("slide").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()) else {
+            continue;
+        };
         let Some(s) = seen.iter().find(|s| s.slide == number) else { continue };
         if out.iter().any(|c| c.slide == number) {
             continue;
@@ -637,5 +639,13 @@ mod tests {
         // A subtitle where the slide has none is not one to tighten.
         let given = json!({ "slides": [{ "slide": 2, "layout": "", "title": "", "subtitle": "New words", "bullets": [], "why": "" }] });
         assert!(read(&given.to_string(), &s).unwrap().is_empty());
+    }
+
+    /// A slide's number too large for the target names no slide, on wasm32 as natively (lift-up
+    /// 20261203 STAB-3).
+    #[test]
+    fn a_slide_number_past_the_target_names_no_slide() {
+        let changes = read(r#"{"slides":[{"slide":4294967297,"title":"Another title"}]}"#, &seen()).unwrap();
+        assert!(changes.is_empty());
     }
 }

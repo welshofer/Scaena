@@ -334,23 +334,48 @@ def png(rows, alpha):
 
 
 def unpng(data):
-    """The 8-bit rows of a non-interlaced 8-bit RGB or RGBA PNG, any filter."""
+    """The 8-bit rows of a non-interlaced 8-bit RGB or RGBA PNG, any filter; a damaged one is a
+    `ValueError` that says what is wrong with it."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a PNG")
     pos, idat, size, bpp = 8, b"", None, 0
     while pos < len(data):
+        if pos + 8 > len(data):
+            raise ValueError("a PNG cut short in a chunk's header")
         (n,) = struct.unpack(">I", data[pos : pos + 4])
+        if pos + 12 + n > len(data):
+            raise ValueError("a PNG cut short in a chunk")
         kind, body = data[pos + 4 : pos + 8], data[pos + 8 : pos + 8 + n]
+        if struct.unpack(">I", data[pos + 8 + n : pos + 12 + n])[0] != zlib.crc32(kind + body):
+            raise ValueError(f"a PNG whose {kind!r} chunk does not match its CRC")
         if kind == b"IHDR":
+            if n != 13:
+                raise ValueError("a PNG whose IHDR is not 13 bytes")
             w, h, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", body)
             if depth != 8 or color not in (2, 6) or interlace:
                 raise ValueError("expected 8-bit RGB or RGBA, not interlaced")
+            if not w or not h:
+                raise ValueError("a PNG of no pixels")
             size, bpp = (w, h), 4 if color == 6 else 3
         elif kind == b"IDAT":
+            if size is None:
+                raise ValueError("a PNG whose pixels come before its IHDR")
             idat += body
+        elif kind == b"IEND":
+            break
         pos += 12 + n
+    if size is None:
+        raise ValueError("a PNG with no IHDR")
     w, h = size
-    raw, stride = zlib.decompress(idat), w * bpp
+    stride = w * bpp
+    try:
+        raw = zlib.decompress(idat)
+    except zlib.error as e:
+        raise ValueError(f"a PNG whose pixels do not inflate: {e}") from e
+    if len(raw) != h * (stride + 1):
+        raise ValueError(f"a PNG whose pixels are {len(raw)} bytes, not the {h * (stride + 1)} its size takes")
+    if any(raw[y * (stride + 1)] > 4 for y in range(h)):
+        raise ValueError("a PNG with a row filtered by no filter PNG has")
     rows, prev = [], bytes(stride)
     for y in range(h):
         f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1 : (y + 1) * (stride + 1)])
