@@ -502,7 +502,7 @@ Rules:
 #### 3.7.2 Compiling marks
 
 **Compile (PLAN 0.10, 1.9).** A chart compiles once per snapshot to keyed marks, labels, axes, and a legend; frames only sample them (§5).
-- **Data.** Each row is a datum. A null `y` is a gap: the row draws nothing. Any other `y` that is not a number is an error. Categories (the `x` values) and series keep the order they first appear in.
+- **Data.** Each row is a datum. A null `y`, or a null `x` on a continuous axis, is a gap: the row draws nothing and takes no key. Any other `y` that is not a number is an error. Categories (the `x` values) and series keep the order they first appear in.
 - **Keys.** A datum's key is its `key` field (default: its `x` value), joined with its series when the chart has one, so `Q3` of `Cloud` is its own mark. A donut's keys are its categories. A gap has no key. A key that repeats is an error that names it, E103 (`validate` finds it in every state that shows the chart).
 - **Kinds.** Every kind draws one mark per datum.
   - `bar`: a bar `1 − charts.barGap` (default 0.5) of its band wide, square on the baseline and rounded by `charts.cornerRadius` (default 0, square) at its free end. With a series, the series share that width side by side, each `1 − charts.groupGap` of its slot.
