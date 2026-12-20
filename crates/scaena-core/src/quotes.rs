@@ -209,6 +209,8 @@ pub struct Said {
     pub path: String,
     /// The words with the figure set again.
     pub text: String,
+    /// Before any of the figures in this field were updated together.
+    original: String,
     /// What they are, as a person reads it: `beat doubled's claim`, `revenue's notes`, `rev's
     /// description`.
     pub what: String,
@@ -242,8 +244,10 @@ pub fn stale(deck: &Deck, doc: &Value, files: &dyn SourceFiles) -> Vec<Stale> {
             (snapshots.iter()).filter(|s| s.nodes.get(q.node).is_some_and(says)).map(|s| s.state_id.as_str()).collect();
         let mut words = Vec::new();
         let mut say = |path: String, written: Option<&str>, what: String| {
-            if let Some(text) = written.and_then(|w| replaced(w, was, &now)) {
-                words.push(Said { path, text, what });
+            if let Some(original) = written
+                && let Some(text) = replaced(original, was, &now)
+            {
+                words.push(Said { path, text, original: original.to_string(), what });
             }
         };
         for (si, section) in deck.spine.iter().flat_map(|s| s.sections.iter()).enumerate() {
@@ -293,18 +297,30 @@ fn alt(props: Option<&Value>) -> Option<&str> {
 /// The patch that sets each figure `stale` found again, and each word that says it with it.
 pub fn requote(stale: &[Stale]) -> Vec<JsonOp> {
     let mut ops = Vec::new();
-    let mut words: Vec<(String, String)> = Vec::new();
+    let mut words = indexmap::IndexMap::<&str, (&Said, Vec<&Stale>)>::new();
     for s in stale {
         ops.push(JsonOp::Replace { path: format!("{}/text", s.path), value: Value::String(s.now.clone()) });
         for said in &s.words {
-            // Two figures in one claim: the second rewrites what the first left.
-            match words.iter_mut().find(|(p, _)| *p == said.path) {
-                Some((_, so_far)) => *so_far = replaced(so_far, &s.was, &s.now).unwrap_or(so_far.clone()),
-                None => words.push((said.path.clone(), said.text.clone())),
-            }
+            words.entry(&said.path).or_insert_with(|| (said, Vec::new())).1.push(s);
         }
     }
-    ops.extend(words.into_iter().map(|(path, text)| JsonOp::Replace { path, value: Value::String(text) }));
+    for (path, (said, changes)) in words {
+        let text = if changes.len() == 1 {
+            said.text.clone()
+        } else {
+            // A swap must not rewrite the figure just inserted. Match the original words,
+            // preferring the longest match at the same position, then the first quote.
+            let mut spans = Vec::new();
+            for change in changes {
+                for at in places(&said.original, &change.was) {
+                    spans.push((at, at + change.was.len(), change.now.as_str()));
+                }
+            }
+            crate::sort::by_key(&mut spans, |&(at, end, _)| (at, std::cmp::Reverse(end)));
+            rewritten(&said.original, spans)
+        };
+        ops.push(JsonOp::Replace { path: path.to_string(), value: Value::String(text) });
+    }
     ops
 }
 
@@ -312,17 +328,21 @@ pub fn requote(stale: &[Stale]) -> Vec<JsonOp> {
 /// nowhere (see [`places`]).
 pub fn replaced(text: &str, was: &str, now: &str) -> Option<String> {
     let at = places(text, was);
-    (!at.is_empty()).then(|| {
-        let mut out = String::with_capacity(text.len());
-        let mut rest = 0;
-        for at in at {
+    (!at.is_empty()).then(|| rewritten(text, at.into_iter().map(|i| (i, i + was.len(), now))))
+}
+
+fn rewritten<'a>(text: &str, spans: impl IntoIterator<Item = (usize, usize, &'a str)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = 0;
+    for (at, end, now) in spans {
+        if at >= rest {
             out.push_str(&text[rest..at]);
             out.push_str(now);
-            rest = at + was.len();
+            rest = end;
         }
-        out.push_str(&text[rest..]);
-        out
-    })
+    }
+    out.push_str(&text[rest..]);
+    out
 }
 
 /// Where `was` stands as a word in `text`, by byte, each after the last. A word is not inside
