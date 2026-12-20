@@ -27,9 +27,12 @@ impl Sheet {
         if body.is_empty() {
             return None;
         }
-        let held = |r: &Vec<String>, c: usize| r.get(c).is_some_and(|v| !v.trim().is_empty());
-        let width = body.iter().map(|r| r.len()).chain([header.len()]).max().unwrap_or(0);
-        let used = (0..width).rev().find(|&c| held(header, c) || body.iter().any(|r| held(r, c))).map_or(0, |c| c + 1);
+        // One wide row with an empty tail need not probe those columns in every shorter row.
+        let used = std::iter::once(header)
+            .chain(body.iter().copied())
+            .filter_map(|row| row.iter().rposition(|v| !v.trim().is_empty()))
+            .max()?
+            + 1;
         // The names taken, and each base's next number: a header of thousands of cells that read
         // alike is named in time linear in its width, never asked again from 2 each time
         // (lift-up 20261110 SEC-2).
