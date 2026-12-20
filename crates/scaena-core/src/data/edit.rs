@@ -547,10 +547,10 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &Settings) -> Res
     Ok(out)
 }
 
-/// A member of a JSON object: its key, and its value's bytes.
+/// A member of a JSON object: its decoded key and the bytes of its key and value.
 struct Member {
     key: String,
-    key_start: usize,
+    key_span: Range<usize>,
     value: Range<usize>,
 }
 
@@ -644,7 +644,7 @@ fn object(text: &str, at: usize) -> Result<Element, String> {
         }
         let value_start = skip_space(text, i + 1);
         let value_end = skip_value(text, value_start)?;
-        members.push(Member { key, key_start, value: value_start..value_end });
+        members.push(Member { key, key_span: key_start..key_end, value: value_start..value_end });
         i = skip_space(text, value_end);
         match bytes.get(i) {
             Some(b',') => i = skip_space(text, i + 1),
@@ -695,9 +695,9 @@ fn set_member(text: &str, element: &Element, key: &str, value: &str) -> String {
         members => {
             let last = members.last().expect("a member");
             // What stands between a key and its value, and between two members, in this object.
-            let colon = &text[last.key_start + key_len(text, last.key_start)..last.value.start];
+            let colon = &text[last.key_span.end..last.value.start];
             let between = match members {
-                [.., before, last] => &text[before.value.end..last.key_start],
+                [.., before, last] => &text[before.value.end..last.key_span.start],
                 _ => ", ",
             };
             format!(
@@ -707,11 +707,6 @@ fn set_member(text: &str, element: &Element, key: &str, value: &str) -> String {
             )
         }
     }
-}
-
-/// The length of the JSON string at `at`.
-fn key_len(text: &str, at: usize) -> usize {
-    skip_value(text, at).map_or(0, |end| end - at)
 }
 
 /// The CSV file `text` with its header at `index` named `to`, every other byte as it was: the
@@ -728,15 +723,14 @@ fn csv_renamed(text: &str, index: usize, to: &str) -> Result<String, String> {
 fn json_renamed(text: &str, from: &str, to: &str) -> Result<String, String> {
     let array = array(text)?;
     let key = Value::String(to.to_string()).to_string();
-    let mut spans: Vec<Range<usize>> = (array.elements.iter())
-        .flat_map(|e| e.members.iter().filter(|m| m.key == from))
-        .map(|m| m.key_start..m.key_start + key_len(text, m.key_start))
-        .collect();
-    spans.reverse();
-    let mut out = text.to_string();
-    for span in spans {
-        out.replace_range(span, &key);
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    for member in array.elements.iter().flat_map(|e| &e.members).filter(|m| m.key == from) {
+        out.push_str(&text[start..member.key_span.start]);
+        out.push_str(&key);
+        start = member.key_span.end;
     }
+    out.push_str(&text[start..]);
     Ok(out)
 }
 
@@ -1008,6 +1002,14 @@ mod tests {
     }
 
     const JSON: &str = r#"{"q": {"source": "data/q.json", "schema": {"quarter": "string", "rev": "number"}}}"#;
+
+    #[test]
+    fn renaming_json_changes_only_the_written_keys_of_the_column() {
+        let text = r#"[{"rev":1.50, "other":{"rev":"rev"}, "r\u0065v" : 2.00}, {}]"#;
+        let rename = RowEdit::Rename { column: "rev".into(), to: "net \"sales\"".into() };
+        let after = edited(JSON, "data/q.json", text, rename).unwrap();
+        assert_eq!(after, r#"[{"net \"sales\"":1.50, "other":{"rev":"rev"}, "net \"sales\"" : 2.00}, {}]"#);
+    }
 
     /// In a JSON file a cell is its member's value: the layout around it stays, and a member a row
     /// lacks is added after its last, laid out as the members before it are.
