@@ -97,6 +97,32 @@ fn a_workbook_reads_each_sheet_under_its_name() {
     assert_eq!(flags.text, "## Sheet: Revenue\n\tFALSE\tTRUE\tTRUE\tunknown");
 }
 
+#[test]
+fn an_unresolved_shared_string_is_not_a_blank_heading() {
+    let workbook = r#"<workbook xmlns:r="r"><sheets><sheet name="Sales" r:id="s"/></sheets></workbook>"#;
+    let rels = r#"<Relationships><Relationship Id="s" Target="sheet.xml"/></Relationships>"#;
+    let book = |index: &str| {
+        let sheet = format!(
+            r#"<worksheet><sheetData>
+              <row><c r="A1" t="s"><v>{index}</v></c><c t="s"><v>0</v></c></row>
+              <row><c><v>12</v></c><c><v>34</v></c></row>
+            </sheetData></worksheet>"#
+        );
+        package(&[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/sharedStrings.xml", "<sst><si><t>Sales</t></si></sst>"),
+            ("xl/sheet.xml", &sheet),
+        ])
+    };
+    for index in ["1", "bad"] {
+        let Err(why) = read("sales.xlsx", &book(index)) else { panic!("missing heading silently imported") };
+        let why = why.to_string();
+        assert!(why.contains("A1") && why.contains("shared string"), "{why}");
+    }
+    assert_eq!(read("sales.xlsx", &book("")).unwrap().sheets[0].rows[0], ["", "Sales"]);
+}
+
 /// Sheets that all name one part read it once, so a workbook cannot read one dense part again
 /// for each sheet that names it (lift-up 20261110 SEC-2).
 #[test]
