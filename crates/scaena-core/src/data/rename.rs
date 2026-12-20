@@ -218,6 +218,13 @@ fn transformed(steps: &[Value], from: &str, to: &str) -> Result<(Vec<Value>, boo
                 }
             }
             if let Some(v) = o.get_mut("sort") {
+                // A descending sort can still write `--name`. An ascending sort has no escape.
+                if to.starts_with('-') && !from.starts_with('-') && holds(Some(v), from) {
+                    return Err(format!(
+                        "step {i} of a `dataTransform` sorts `{from}` in ascending order: `{to}` would mean a \
+                         descending sort. Choose a name that does not start with `-`"
+                    ));
+                }
                 fields(v, true);
             }
             if let Some(Value::Object(specs)) = o.get_mut("aggregate") {
@@ -288,6 +295,16 @@ mod tests {
         assert_eq!(doc["overrides"]["a"]["y"]["field"], "cost");
         assert_eq!(doc["overrides"]["b"]["y"]["field"], "price");
         assert_eq!(doc["states"][0]["props"]["c"]["y"]["field"], "price");
+    }
+
+    #[test]
+    fn only_an_ascending_sort_rules_out_a_leading_minus_in_the_new_name() {
+        let rename = |step| transformed(&[step], "price", "-cost");
+        assert!(rename(json!({ "sort": "price" })).unwrap_err().contains("ascending"));
+        let (steps, _) = rename(json!({ "sort": ["-price", "cost"] })).unwrap();
+        assert_eq!(steps[0]["sort"], json!(["--cost", "cost"]));
+        let (steps, _) = transformed(&[json!({ "sort": "-price" })], "-price", "-cost").unwrap();
+        assert_eq!(steps[0]["sort"], "-price");
     }
 
     #[test]
