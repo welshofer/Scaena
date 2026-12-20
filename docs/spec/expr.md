@@ -57,7 +57,7 @@ Every column an expression names must be in the table at that step, and every op
 A cell with no value is null. Null keeps an expression from inventing a value:
 
 - Arithmetic with null gives null: `revenue * 2` is null when `revenue` is.
-- Dividing by zero gives null, not infinity, and so does any result too large to hold.
+- Dividing by zero gives null, not infinity, and so does any result too large to hold, including a literal such as `1e400`. Rounding a finite whole number to decimal places leaves it unchanged.
 - `<`, `<=`, `>`, `>=` with null give false. `== null` and `!= null` test for it.
 - `&&`, `||`, `!`, a `filter`, and an `if` read null as false.
 - `x in […]` is false when `x` is null.
