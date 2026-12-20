@@ -474,14 +474,25 @@ fn compute<'d>(op: &str, values: impl Iterator<Item = &'d Datum>, rows: usize, a
         }
         "sum" => some(numbers().fold(0.0, |a, b| a + b)),
         "mean" if present.is_empty() => Datum::Null,
-        "mean" => some(numbers().fold(0.0, |a, b| a + b) / present.len() as f64),
+        "mean" => {
+            let count = present.len() as f64;
+            let sum = numbers().fold(0.0, |a, b| a + b);
+            if sum.is_infinite() {
+                // Only change the rounding path when the ordered sum overflows.
+                let scale = numbers().map(f64::abs).fold(0.0, f64::max);
+                let scaled = numbers().fold(0.0, |a, b| a + b / scale);
+                some(scaled / count * scale)
+            } else {
+                some(sum / count)
+            }
+        }
         "median" => {
             let mut sorted: Vec<f64> = numbers().collect();
             crate::sort::by(&mut sorted, f64::total_cmp);
             match sorted.len() {
                 0 => Datum::Null,
                 n if n % 2 == 1 => Datum::Number(sorted[n / 2]),
-                n => some((sorted[n / 2 - 1] + sorted[n / 2]) / 2.0),
+                n => some(sorted[n / 2 - 1].midpoint(sorted[n / 2])),
             }
         }
         "min" => present.iter().copied().min_by(|a, b| order(a, b)).cloned().unwrap_or(Datum::Null),
@@ -562,6 +573,24 @@ mod tests {
         assert_eq!(long.columns, ["region", "year", "revenue"]);
         assert_eq!(texts(&long, "year")[..2], ["2024", "2025"]);
         assert_eq!(long.rows.len(), 6);
+    }
+
+    #[test]
+    fn a_finite_average_can_have_an_overflowing_sum() {
+        let mut table = sales();
+        for (row, value) in table.rows.iter_mut().zip([f64::MAX, f64::MIN, f64::MAX, f64::MIN]) {
+            row[2] = Datum::Number(value);
+        }
+        table.rows[4][2] = Datum::Null;
+        let step = json!({
+            "groupby": "region",
+            "aggregate": { "avg": "mean(revenue)", "mid": "median(revenue)", "total": "sum(revenue)" }
+        });
+        let totals = apply(table, &[step]).unwrap();
+        let expected = [Datum::Number(f64::MAX), Datum::Number(f64::MIN), Datum::Null];
+        assert_eq!(column(&totals, "avg"), expected, "lost finite mean");
+        assert_eq!(column(&totals, "mid"), expected);
+        assert_eq!(column(&totals, "total"), [Datum::Null, Datum::Null, Datum::Number(0.0)]);
     }
 
     #[test]
