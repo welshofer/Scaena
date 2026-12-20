@@ -182,8 +182,7 @@ pub fn wanted(files: &[File], r: &RepoRef) -> Vec<usize> {
             if !path.contains('/') && MANIFESTS.contains(&base(&path)) {
                 return Some((f64::MAX, i));
             }
-            let quoted = DOC_EXTS.contains(&ext(&path).as_str()) && !never(&path);
-            quoted.then(|| (rank(&path, f.size, design), i))
+            ranked_doc(&path).then(|| (rank(&path, f.size, design), i))
         })
         .collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -619,6 +618,14 @@ pub fn never(path: &str) -> bool {
     process && dated
 }
 
+/// README and package manifests (including requirements.txt) have their own places and budgets.
+fn ranked_doc(path: &str) -> bool {
+    DOC_EXTS.contains(&ext(path).as_str())
+        && root_doc(path) != Some("readme")
+        && !MANIFESTS.contains(&base(path))
+        && !never(path)
+}
+
 /// A document's rank for the pack (Vzestup's `rankDoc`): the design document first, then
 /// shallow, introductory, explanatory documents; references, changelogs, process, and
 /// boilerplate last.
@@ -818,17 +825,19 @@ pub fn compose(r: &RepoRef, meta: Option<&Metadata>, files: &[File]) -> Result<(
     let budget = COMPOSITE_CAP.saturating_sub(spent + MANIFEST_RESERVE);
     let design =
         inv.design.as_deref().map(|d| r.sub_path.as_ref().and_then(|s| d.strip_prefix(&format!("{s}/"))).unwrap_or(d));
-    let material = |p: &str| root_doc(p) != Some("readme") && !never(p) && DOC_EXTS.contains(&ext(p).as_str());
     let mut candidates: Vec<(f64, &String, &File)> = scoped
         .iter()
-        .filter(|(p, f)| f.data.is_some() && material(p))
+        .filter(|(p, f)| f.data.is_some() && ranked_doc(p))
         .map(|(p, f)| (rank(p, f.size, design), p, *f))
         .collect();
     // Deck material the archive read none of, each past [`MAX_FILE`] on its own or past
     // [`MAX_KEPT`] with the rest: named all the same, so the model is never left to think a
     // repository's largest documents are not there (W1's dogfood 18).
-    let mut unread: Vec<(&String, u64)> =
-        (scoped.iter()).filter(|(p, f)| f.data.is_none() && material(p)).map(|(p, f)| (p, f.size)).collect();
+    let mut unread: Vec<(&String, u64)> = scoped
+        .iter()
+        .filter(|(p, f)| f.data.is_none() && f.size > 0 && (ranked_doc(p) || MANIFESTS.contains(&p.as_str())))
+        .map(|(p, f)| (p, f.size))
+        .collect();
     unread.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
     let mut used = 0;
@@ -1074,6 +1083,30 @@ mod tests {
             .map(|i| listed[i].path.as_str())
             .collect();
         assert_eq!(read, ["README.md", "Cargo.toml", "docs/guide.md"]);
+    }
+
+    #[test]
+    fn requirements_are_a_manifest_not_an_extra_text_document() {
+        let root = format!("first==1\n{}last==2", "package==3\n".repeat(800));
+        let nested = "nested==4\n".repeat(25);
+        let guide = "Learn the basics. ".repeat(20);
+        let gz = archive(&[
+            ("requirements.txt", &root),
+            ("worker/requirements.txt", &nested),
+            ("docs/guide.txt", &guide),
+            ("setup.cfg", ""),
+        ]);
+        let files = unpack(&gz, &keep).unwrap();
+        let repo = parse("a/b").unwrap();
+        let (_, pack) = compose(&repo, None, &files).unwrap();
+        assert_eq!(pack.matches("first==1").count(), 1, "duplicate requirements");
+        assert!(!pack.contains("setup.cfg"), "empty manifests are not too large");
+        assert!(!pack.contains("last==2") && !pack.contains("nested==4"));
+        assert!(pack.contains(guide.trim_end()) && pack.contains("Included (2 documents"));
+        assert_eq!(wanted(&files, &repo), [0, 2]);
+        let worker = parse("a/b/tree/main/worker").unwrap();
+        assert_eq!(wanted(&files, &worker), [1]);
+        assert!(compose(&worker, None, &files).unwrap().1.contains("nested==4"));
     }
 
     /// A document too large to read is named all the same (W1's dogfood 18): Scaena's own SPEC.md
