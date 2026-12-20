@@ -445,7 +445,13 @@ impl Fetch {
             }
             State::Tree(repo, meta, reference) => {
                 let what = format!("GitHub's tree of {}/{}", repo.owner, repo.repo);
-                let files = github::tree(&json(&what)?);
+                let listing = json(&what)?;
+                if listing["truncated"] == true {
+                    return Err(SourceError::Unreadable(format!(
+                        "{what} is incomplete: give the README and the documents you want as files"
+                    )));
+                }
+                let files = github::tree(&listing);
                 let mut wanted = github::wanted(&files, &repo);
                 wanted.reverse();
                 self.next_file(repo, meta, reference, files, wanted)
@@ -812,6 +818,20 @@ mod tests {
         ] });
         let Step::Get(doc) = f.answer(200, "application/json", files.to_string().as_bytes()).unwrap() else { panic!() };
         assert_eq!(doc.url, "https://raw.githubusercontent.com/Org/Repo/Main/docs/Caf%C3%A9%20%2B%20Tea.md");
+    }
+
+    #[test]
+    fn a_partial_tree_is_not_a_repository_inventory() {
+        let repo = github::parse("github:a/b").unwrap();
+        let browser = Reach { browser: true, ..Reach::default() };
+        let (mut f, _) = Fetch::new(Remote::GitHub(repo), &browser).unwrap();
+        f.answer(200, "application/json", b"{}").unwrap();
+        let partial = br#"{"truncated":true,"tree":[{"path":"README.md","type":"blob","size":400}]}"#;
+        let Err(why) = f.answer(200, "application/json", partial) else {
+            panic!("a partial tree must not start reading files");
+        };
+        let why = why.to_string();
+        assert!(why.contains("a/b") && why.contains("incomplete") && why.contains("files"), "{why}");
     }
 
     #[test]
