@@ -988,6 +988,7 @@ impl DateFormat {
     pub fn read(&self, text: &str, locale: &Locale) -> Result<DateTime, FormatError> {
         let fail = |why: &str| bad(format!("`{text}` does not read as a date here: {why}"));
         let mut c = Civil { year: 1900, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+        let mut month = None;
         let (mut hour12, mut pm, mut day_of_year) = (None, None, None);
         let mut rest = text.trim();
         for piece in &self.0 {
@@ -1006,7 +1007,7 @@ impl DateFormat {
                 Field::Hour12 => hour12 = Some(number(2)? as u32),
                 Field::Minute => c.minute = number(2)? as u32,
                 Field::Second => c.second = number(2)? as u32,
-                Field::MonthNumber => c.month = number(2)? as u32,
+                Field::MonthNumber => month = Some(number(2)? as u32),
                 Field::Quarter => {
                     let q = number(1)?;
                     if !(1..=4).contains(&q) {
@@ -1031,7 +1032,7 @@ impl DateFormat {
                     let (i, len) = read_name(rest, list).ok_or_else(|| fail(&format!("expected {what}")))?;
                     rest = &rest[len..];
                     match field {
-                        Field::Month | Field::ShortMonth => c.month = i as u32 + 1,
+                        Field::Month | Field::ShortMonth => month = Some(i as u32 + 1),
                         Field::Period => pm = Some(i == 1),
                         _ => {}
                     }
@@ -1049,6 +1050,8 @@ impl DateFormat {
         } else if pm == Some(true) && c.hour < 12 {
             c.hour += 12;
         }
+        // A quarter supplies a month only when the format names none.
+        c.month = month.unwrap_or(c.month);
         if let Some(j) = day_of_year {
             let start = DateTime::ymd(c.year, 1, 1).ok_or_else(|| fail("bad year"))?;
             let days = if leap(c.year) { 366 } else { 365 };
@@ -1261,6 +1264,10 @@ mod tests {
         let read = |spec: &str, text: &str| DateFormat::parse(spec).unwrap().read(text, en);
         assert_eq!(read("%b %-d, %Y", "mar 5, 2025").unwrap(), DateTime::ymd(2025, 3, 5).unwrap());
         assert_eq!(read("Q%q %Y", "Q3 2025").unwrap(), DateTime::ymd(2025, 7, 1).unwrap());
+        for spec in ["%Y-%m-%d Q%q", "%b %d %Y (Q%q)", "%B %d %Y Q%q", "Q%q %Y-%m-%d"] {
+            assert_eq!(read(spec, &f(spec)).unwrap(), DateTime::ymd(2025, 3, 5).unwrap(), "{spec}");
+        }
+        assert!(read("%Y-%m Q%q", "2025-03 Q5").is_err());
         assert_eq!(read("%y", "69").unwrap(), DateTime::ymd(1969, 1, 1).unwrap());
         assert_eq!(read("%y", "68").unwrap(), DateTime::ymd(2068, 1, 1).unwrap());
         assert_eq!(read("%I %p", "12 AM").unwrap(), DateTime::ymd(1900, 1, 1).unwrap());
