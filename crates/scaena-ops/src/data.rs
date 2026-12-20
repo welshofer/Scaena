@@ -398,9 +398,16 @@ fn keep_rows(
     unquoted: &mut Vec<(String, String)>,
 ) -> bool {
     let source = format!("@{name}");
+    // An ungrouped aggregate replaces the input rows with one result, even on empty input.
+    // Any index from there on names a result, not the input row being inserted or removed.
+    let total = |step: &serde_json::Value| {
+        step.get("aggregate").is_some()
+            && step.get("groupby").is_none_or(|keys| keys.as_array().is_some_and(Vec::is_empty))
+    };
     let moves: Vec<(String, String, i64)> = scaena_core::quotes::quoted(doc)
         .into_iter()
         .filter(|q| q.run["quote"]["data"].as_str() == Some(source.as_str()))
+        .filter(|q| !q.run["quote"]["dataTransform"].as_array().is_some_and(|steps| steps.iter().any(total)))
         .filter_map(|q| q.run["quote"]["row"].as_i64().map(|i| (q.path.clone(), q.node.to_string(), i)))
         .collect();
     let mut changed = false;
