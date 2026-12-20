@@ -82,6 +82,19 @@ fn a_workbook_reads_each_sheet_under_its_name() {
     assert_eq!(s.sheets.len(), 2);
     assert_eq!(s.sheets[0].rows, vec![vec!["Quarter", "Revenue"], vec!["Q1", "", "12.5"], vec!["Q2", "TRUE"]]);
     assert_eq!(s.text, "## Sheet: Revenue\nQuarter\tRevenue\nQ1\t\t12.5\nQ2\tTRUE");
+
+    let flags = r#"<worksheet><sheetData><row>
+      <c t="b"><f>A2&gt;0</f></c><c t="b"><v>0</v></c><c t="b"><v>1</v></c>
+      <c t="b"><v>true</v></c><c t="b"><v>unknown</v></c><c t="b"><v/></c>
+    </row></sheetData></worksheet>"#;
+    let book = package(&[
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", rels),
+        ("xl/worksheets/sheet1.xml", flags),
+    ]);
+    let flags = read("flags.xlsx", &book).unwrap();
+    assert_eq!(flags.sheets[0].rows[0], ["", "FALSE", "TRUE", "TRUE", "unknown"]);
+    assert_eq!(flags.text, "## Sheet: Revenue\n\tFALSE\tTRUE\tTRUE\tunknown");
 }
 
 /// Sheets that all name one part read it once, so a workbook cannot read one dense part again

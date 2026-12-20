@@ -178,7 +178,12 @@ fn rows(doc: &Element, strings: &[String], workbook: &mut usize) -> Result<Vec<V
             let text = match c.attr("t") {
                 Some("s") => v.trim().parse::<usize>().ok().and_then(|i| strings.get(i)).cloned().unwrap_or_default(),
                 Some("inlineStr") => c.child("is").map(rich).unwrap_or_default(),
-                Some("b") => (if v.trim() == "1" { "TRUE" } else { "FALSE" }).to_string(),
+                Some("b") => match v.trim() {
+                    "1" | "true" => "TRUE".into(),
+                    "0" | "false" => "FALSE".into(),
+                    "" => String::new(),
+                    _ => v,
+                },
                 Some("n") | None => shown(v),
                 _ => v,
             };
