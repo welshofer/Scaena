@@ -189,6 +189,18 @@ fn a_deck_reads_its_slides_notes_charts_and_sections() {
         scaena_sources::pptx::chart_text(&scaena_sources::pptx::chart(&part).unwrap())
     };
     assert_eq!(transcribed(&literal), transcribed(chart));
+    // A missing relationship leaves a hole, not a new number for the next slide.
+    let partial = package(&[
+        ("ppt/presentation.xml", presentation),
+        ("ppt/_rels/presentation.xml.rels", &rels.replace("rId2", "lost")),
+        ("ppt/slides/slide2.xml", &two),
+    ]);
+    assert_eq!(
+        read("partial.pptx", &partial).unwrap().text,
+        "## Slide 1\n\n# Section: Proof\n\n## Slide 2: Revenue tripled\nFour ports live"
+    );
+    let empty = package(&[("ppt/presentation.xml", presentation)]);
+    assert!(read("empty.pptx", &empty).unwrap_err().to_string().contains("no slides"));
     // No slide of it is a slide of the deck: only these words reach the model.
     assert!(read("pitch.pptx", b"not a zip").is_err());
 }

@@ -22,14 +22,13 @@ pub fn read(bytes: &[u8]) -> Result<String, SourceError> {
     let presentation = pkg.part("ppt/presentation.xml", "it has no ppt/presentation.xml: not a presentation")?;
     let rels = pkg.rels("ppt/presentation.xml");
     // The slides in order, each with the id its sections name it by.
-    let mut slides: Vec<(Option<String>, String)> = Vec::new();
+    let mut slides = Vec::new();
     for sld in presentation.child("sldIdLst").into_iter().flat_map(|l| l.all("sldId")) {
-        let Some(rel) = sld.rel_id() else { continue };
-        let Some(target) = rels.iter().find(|r| r.id == rel).map(|r| r.target.clone()) else { continue };
-        let id = sld.attrs.iter().find(|(k, _)| k == "id").map(|(_, v)| v.clone());
+        let target = sld.rel_id().and_then(|id| rels.iter().find(|r| r.id == id)).map(|r| r.target.as_str());
+        let id = sld.attrs.iter().find(|(k, _)| k == "id").map(|(_, v)| v.as_str());
         slides.push((id, target));
     }
-    if slides.is_empty() {
+    if slides.iter().all(|(_, path)| path.is_none()) {
         return Err(SourceError::Unreadable("it has no slides".into()));
     }
     let sections = sections(&presentation, &slides);
@@ -45,13 +44,13 @@ pub fn read(bytes: &[u8]) -> Result<String, SourceError> {
             out.push(format!("# Section: {section}"));
             last_section = Some(section);
         }
-        out.push(slide(&mut pkg, index, path));
+        out.push(slide(&mut pkg, index, *path));
     }
     Ok(out.join("\n\n").trim().to_string())
 }
 
 /// The section each slide is in, by its order, from the presentation's section list.
-fn sections(presentation: &Element, slides: &[(Option<String>, String)]) -> Vec<Option<String>> {
+fn sections(presentation: &Element, slides: &[(Option<&str>, Option<&str>)]) -> Vec<Option<String>> {
     let mut each = vec![None; slides.len()];
     let mut lists = Vec::new();
     presentation.descendants("sectionLst", &mut lists);
@@ -59,7 +58,7 @@ fn sections(presentation: &Element, slides: &[(Option<String>, String)]) -> Vec<
         let name = section.attr("name").unwrap_or_default().to_string();
         for sld in section.child("sldIdLst").into_iter().flat_map(|l| l.all("sldId")) {
             let id = sld.attr("id");
-            if let Some(index) = slides.iter().position(|(sid, _)| sid.as_deref() == id) {
+            if let Some(index) = slides.iter().position(|(sid, _)| *sid == id) {
                 each[index] = Some(name.clone());
             }
         }
@@ -92,9 +91,11 @@ fn text(sp: &Element) -> String {
 }
 
 /// One slide's grounding block (Vzestup's `slideToText`).
-fn slide(pkg: &mut Package, index: usize, path: &str) -> String {
+fn slide(pkg: &mut Package, index: usize, path: Option<&str>) -> String {
     let mut parts = Vec::new();
-    let Some(doc) = pkg.xml(path) else { return format!("## Slide {}", index + 1) };
+    let (Some(path), Some(doc)) = (path, path.and_then(|p| pkg.xml(p))) else {
+        return format!("## Slide {}", index + 1);
+    };
     let (mut sp, mut frames) = (Vec::new(), Vec::new());
     if let Some(tree) = doc.at(&["cSld", "spTree"]) {
         shapes(tree, &mut sp, &mut frames);
