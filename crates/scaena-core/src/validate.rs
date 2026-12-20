@@ -1854,6 +1854,16 @@ fn encodings(deck: &Deck, snapshots: &[Snapshot], files: &dyn BundleFiles) -> Ve
             let field = |c: &str| props.get(c).and_then(|e| e.get("field")).and_then(Value::as_str);
             let kind = props.get("kind").and_then(Value::as_str).unwrap_or_default();
             let x = field("x").and_then(|f| table.column(f));
+            // A continuous x, as the chart compiler reads one (SPEC §3.7).
+            let continuous = x.is_some_and(|c| {
+                let numeric = matches!(table.types[c], ColumnType::Number | ColumnType::Date);
+                matches!(kind, "line" | "area" | "scatter")
+                    && match props.get("x").and_then(|x| x.get("type")).and_then(Value::as_str) {
+                        Some("quantitative" | "temporal") => true,
+                        Some(_) => false,
+                        None => numeric && kind == "scatter",
+                    }
+            });
             // A slope compares two states: its x holds two among the rows it draws (PLAN 1.30).
             if kind == "slope"
                 && let (Some(x), Some(y)) = (x, field("y").and_then(|f| table.column(f)))
@@ -1873,8 +1883,8 @@ fn encodings(deck: &Deck, snapshots: &[Snapshot], files: &dyn BundleFiles) -> Ve
             let key = key.filter(|_| kind != "slope");
             // A datum's key is its `key` field, else its x, joined with its series (without one,
             // a color field of text) unless that is the key; a donut's are its categories. A row
-            // whose `y` is null is a gap, with no key. Small multiples key each panel's data
-            // apart (PLAN 1.31).
+            // whose `y` or continuous `x` is null is a gap, with no key. Small multiples key
+            // each panel's data apart (PLAN 1.31).
             let panel = field("facet").and_then(|f| table.column(f));
             let group = match (field("series"), field("color")) {
                 (Some(f), _) => table.column(f).map(Some),
@@ -1883,10 +1893,13 @@ fn encodings(deck: &Deck, snapshots: &[Snapshot], files: &dyn BundleFiles) -> Ve
             };
             let base = key.map_or(x, |key| table.column(key));
             if let (Some(base), Some(group), Some(y)) = (base, group, field("y").and_then(|f| table.column(f))) {
+                let position = x.filter(|_| continuous);
+                let drawn =
+                    table.rows.iter().filter(|r| r[y] != Datum::Null && position.is_none_or(|i| r[i] != Datum::Null));
                 // The series a key joins: none on a donut, nor when it is the key column.
                 let joins = |key_col: Option<usize>| group.filter(|&g| kind != "donut" && Some(g) != key_col);
                 let keys = |base: usize, series: Option<usize>| {
-                    repeats(table.rows.iter().filter(|row| row[y] != Datum::Null).map(|row| {
+                    repeats(drawn.clone().map(|row| {
                         let key = match series {
                             Some(s) => format!("{}\u{1f}{}", row[base].label(), row[s].label()),
                             None => row[base].label(),
@@ -1929,16 +1942,6 @@ fn encodings(deck: &Deck, snapshots: &[Snapshot], files: &dyn BundleFiles) -> Ve
             // The series: its field, else a color field of text.
             let series = (field("series").and_then(|f| table.column(f))).or_else(|| {
                 field("color").and_then(|f| table.column(f)).filter(|&c| table.types[c] != ColumnType::Number)
-            });
-            // A continuous x, as the chart compiler reads one (SPEC §3.7).
-            let continuous = x.is_some_and(|c| {
-                let numeric = matches!(table.types[c], ColumnType::Number | ColumnType::Date);
-                matches!(kind, "line" | "area" | "scatter")
-                    && match props.get("x").and_then(|x| x.get("type")).and_then(Value::as_str) {
-                        Some("quantitative" | "temporal") => true,
-                        Some(_) => false,
-                        None => numeric && kind == "scatter",
-                    }
             });
             let distinct = |c: usize| {
                 let mut values: Vec<String> = Vec::new();

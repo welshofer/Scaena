@@ -961,6 +961,24 @@ fn the_baseline_rules_zero_only_where_the_value_axis_reaches_it() {
 }
 
 #[test]
+fn a_missing_continuous_x_is_a_gap_without_a_key() {
+    let line = json!({ "type": "chart", "kind": "line", "data": "@q",
+                       "x": { "field": "day", "type": "temporal" }, "y": { "field": "v" } });
+    let empty = deck("en-US", json!([{"day": null, "v": 2}]), json!({"day":"date","v":"number"}), Value::Null, line);
+    assert!(try_compile(&empty).err().unwrap().contains("chart data has no rows"));
+
+    let rows = json!([{"id":"a","x":1,"v":2}, {"id":"a","x":null,"v":1000}, {"id":"b","x":2,"v":3}]);
+    let chart = json!({ "type": "chart", "kind": "scatter", "data": "@q", "key": "id",
+                        "x": { "field": "x" }, "y": { "field": "v" } });
+    let d = deck("en-US", rows, json!({"x":"number","v":"number"}), Value::Null, chart);
+    let found = validate_bundle(&d.to_json().unwrap(), &Bundle).unwrap();
+    assert!(!found.iter().any(|f| f.code == "E103"), "{found:?}");
+    let layout = compile(&d);
+    assert_eq!(layout.marks.len(), 2);
+    assert!(layout.y_scale.domain[1] < 1000.0);
+}
+
+#[test]
 fn a_time_axis_ticks_on_calendar_boundaries() {
     let rows: Vec<Value> =
         (1..=12).map(|m| json!({ "m": format!("2024-{m:02}"), "v": f64::from(m) / 2.0 + 4.0 })).collect();

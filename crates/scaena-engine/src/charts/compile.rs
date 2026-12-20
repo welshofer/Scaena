@@ -511,6 +511,9 @@ fn compile_in(
             Datum::Null => continue,
             _ => return Err(EngineError::Data(format!("`{y_field}` must be a number in every row"))),
         };
+        if continuous && row[xc] == Datum::Null {
+            continue;
+        }
         let label = match (&x_format, &date_labels, date(&row[xc])) {
             (Some(f), ..) => f.print(&row[xc], locale),
             (None, Some(d), Some(t)) => d.whole(t, locale),
