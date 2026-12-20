@@ -39,14 +39,47 @@ pub struct RepoRef {
     pub sub_path: Option<String>,
 }
 
+fn after<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let (start, rest) = s.split_at_checked(prefix.len())?;
+    start.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+/// Strip only the address prefix; repository, ref and file names keep their case.
+pub(crate) fn web_path(input: &str) -> Option<&str> {
+    ["https://github.com/", "http://github.com/", "https://www.github.com/", "github.com/"]
+        .into_iter()
+        .find_map(|prefix| after(input, prefix))
+}
+
+/// A URL path component as the tree lists it. A plus in a path is a literal plus.
+fn decoded(component: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(component.len());
+    let mut chars = component.bytes();
+    while let Some(b) = chars.next() {
+        let byte = if b == b'%' {
+            let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            digit(chars.next()?)? * 16 + digit(chars.next()?)?
+        } else {
+            b
+        };
+        if byte == b'/' || byte.is_ascii_control() {
+            return None;
+        }
+        bytes.push(byte);
+    }
+    let name = String::from_utf8(bytes).ok()?;
+    (!matches!(name.as_str(), "." | "..")).then_some(name)
+}
+
 /// `input` as a repository; none where it names none.
 pub fn parse(input: &str) -> Option<RepoRef> {
-    let s = input.trim().trim_end_matches('/');
-    let s = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
-    let s = s.strip_prefix("www.").unwrap_or(s);
-    let s = s.strip_prefix("github.com/").unwrap_or(s);
-    let s = s.strip_prefix("github:").unwrap_or(s);
-    let mut parts = s.split('/');
+    let s = input.trim();
+    let url = web_path(s).or_else(|| after(s, "www.github.com/")).or_else(|| after(s, "http://www.github.com/"));
+    let path = match url {
+        Some(path) => path.split(['?', '#']).next()?,
+        None => after(s, "github:").unwrap_or(s),
+    };
+    let mut parts = path.trim_end_matches('/').split('/');
     let owner = parts.next().filter(|p| valid(p))?.to_string();
     let repo = parts.next()?.trim_end_matches(".git").to_string();
     if !valid(&repo) {
@@ -55,7 +88,10 @@ pub fn parse(input: &str) -> Option<RepoRef> {
     let (reference, sub_path) = match parts.next() {
         Some("tree" | "blob") => {
             let reference = parts.next().map(str::to_string);
-            let rest: Vec<&str> = parts.collect();
+            let rest: Vec<String> = match url {
+                Some(_) => parts.map(decoded).collect::<Option<_>>()?,
+                None => parts.map(str::to_string).collect(),
+            };
             (reference, (!rest.is_empty()).then(|| rest.join("/")))
         }
         _ => (None, None),
@@ -904,6 +940,12 @@ mod tests {
         assert_eq!((r.reference.as_deref(), r.sub_path.as_deref()), (Some("main"), Some("docs/adr")));
         assert_eq!(parse("rust-lang/rust.git").unwrap().repo, "rust");
         assert_eq!(parse("github:owner/repo").unwrap().owner, "owner");
+        assert_eq!(parse("https://github.com/a/b#readme").unwrap(), parse("a/b").unwrap());
+        let literal = parse("github:a/b/blob/main/docs/100%#1.md").unwrap();
+        assert_eq!(parse("https://github.com/a/b/blob/main/docs/100%25%231.md").unwrap(), literal);
+        assert_eq!(parse("https://github.com/a/b/blob/main/%2520.md").unwrap().sub_path.as_deref(), Some("%20.md"));
+        assert!(parse("https://github.com/a/b/blob/main/broken%2").is_none());
+        assert!(parse("https://github.com/a/b/tree/main/one%2Ftwo").is_none());
         assert_eq!(parse("not a repo"), None);
         assert_eq!(parse("../etc"), None);
         assert_eq!(archive_url(&parse("a/b").unwrap()), "https://api.github.com/repos/a/b/tarball");
