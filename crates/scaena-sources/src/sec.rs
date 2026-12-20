@@ -84,8 +84,14 @@ pub fn companies(tickers: &Value) -> Vec<Company> {
         .collect()
 }
 
-/// The one company `query` names (Vzestup's `resolveTickerToCompany`): its ticker (`$` or not),
-/// its name as written, or the one name that holds it; none where it names none, or many.
+/// Multiple share classes of the same issuer lead to the same filings.
+fn one_issuer<'a>(mut matches: impl Iterator<Item = &'a Company>) -> Option<Company> {
+    let first = matches.next()?;
+    matches.all(|c| c.cik == first.cik).then(|| first.clone())
+}
+
+/// The one company `query` names: ticker (`$` or not), exact name, normalized name,
+/// then a partial name. Equally good matches must agree on the issuer.
 pub fn resolve(companies: &[Company], query: &str) -> Option<Company> {
     let q = query.trim();
     if q.is_empty() {
@@ -99,14 +105,9 @@ pub fn resolve(companies: &[Company], query: &str) -> Option<Company> {
     if name.is_empty() {
         return None;
     }
-    if let Some(hit) = companies.iter().find(|c| normalized(&c.name) == name) {
-        return Some(hit.clone());
-    }
-    let mut holding = companies.iter().filter(|c| normalized(&c.name).contains(&name));
-    match (holding.next(), holding.next()) {
-        (Some(one), None) => Some(one.clone()),
-        _ => None,
-    }
+    one_issuer(companies.iter().filter(|c| c.name.trim().eq_ignore_ascii_case(q)))
+        .or_else(|| one_issuer(companies.iter().filter(|c| normalized(&c.name) == name)))
+        .or_else(|| one_issuer(companies.iter().filter(|c| normalized(&c.name).contains(&name))))
 }
 
 /// The URL of a company's filings index.
@@ -514,6 +515,21 @@ mod tests {
         assert_eq!(resolve(&c, "Tidewater"), None);
         assert!(allowed("https://data.sec.gov/submissions/CIK0000320193.json"));
         assert!(!allowed("https://169.254.169.254/latest"));
+    }
+
+    #[test]
+    fn a_name_must_identify_one_issuer_not_one_share_class() {
+        assert_eq!(resolve(&listed(), "alphab").unwrap().cik, "0001652044");
+        assert_eq!(resolve(&listed(), "$goog").unwrap().ticker, "GOOG");
+        let mut both = companies(&json!({
+            "0": { "cik_str": 100, "ticker": "NTH", "title": "North Group" },
+            "1": { "cik_str": 200, "ticker": "NCO", "title": "North Corp" }
+        }));
+        for _ in 0..2 {
+            assert_eq!(resolve(&both, "North"), None);
+            assert_eq!(resolve(&both, "north corp").unwrap().ticker, "NCO");
+            both.reverse();
+        }
     }
 
     #[test]
