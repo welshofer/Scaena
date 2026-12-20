@@ -866,6 +866,27 @@ mod tests {
     }
 
     #[test]
+    fn the_pack_distinguishes_an_oversized_readme_from_a_failed_get() {
+        let browser = Reach { browser: true, ..Reach::default() };
+        let (mut f, _) = Fetch::new(Remote::GitHub(github::parse("a/b").unwrap()), &browser).unwrap();
+        f.answer(200, "application/json", b"{}").unwrap();
+        let listed = json!({ "tree": [
+            { "path": "README.md", "type": "blob", "size": github::MAX_FILE + 1 },
+            { "path": "docs/guide.md", "type": "blob", "size": 1024 }
+        ] });
+        let Step::Get(file) = f.answer(200, "application/json", listed.to_string().as_bytes()).unwrap() else {
+            panic!()
+        };
+        assert!(file.url.ends_with("/docs/guide.md"));
+        let Step::Done(source) = f.answer(404, "text/plain", b"File not found").unwrap() else { panic!() };
+        let pack = source.text;
+        assert!(pack.contains("NOT read (2 documents)"), "misreported omissions: {pack}");
+        assert!(pack.lines().any(|l| l.contains("README.md") && l.contains("too large")));
+        assert!(pack.lines().any(|l| l.contains("docs/guide.md") && !l.contains("too large")));
+        assert!(!pack.contains("File not found"));
+    }
+
+    #[test]
     fn a_token_reads_a_private_repositorys_files_through_the_api() {
         let reach = Reach { browser: true, token: Some("t".into()), ..Reach::default() };
         let r = github::parse("github:a/b/tree/dev/docs").unwrap();
