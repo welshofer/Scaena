@@ -224,6 +224,34 @@ fn a_figure_quoted_by_its_rows_index_keeps_to_its_row() {
 }
 
 #[test]
+fn a_quoted_total_is_not_a_quote_of_the_first_input_row() {
+    let dir = revenue("quote-count");
+    let path = dir.join("deck.json");
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+    let mut deck = read();
+    deck["data"]["orders"] = json!({ "source": { "inline": [{ "id": "A" }, { "id": "B" }] } });
+    let quote = json!({
+        "data": "@orders", "dataTransform": [{ "aggregate": { "n": "count()" } }], "row": 0, "column": "n"
+    });
+    let title = &mut deck["states"][1]["props"]["title"];
+    title.as_object_mut().unwrap().shift_remove("text");
+    title["runs"] = json!([{ "text": "Orders: " }, { "text": "2", "quote": quote }]);
+    deck["spine"]["sections"][1]["beats"][0]["claim"] = json!("Orders: 2");
+    std::fs::write(&path, serde_json::to_vec(&deck).unwrap()).unwrap();
+    for (change, count) in
+        [(json!({ "op": "remove", "row": 0 }), "1"), (json!({ "op": "add", "row": 0, "values": { "id": "C" } }), "2")]
+    {
+        let result = edit(&dir, "orders", json!([change]), false).unwrap();
+        assert!(result.edited && result.unquoted.is_empty(), "aggregate quote lost: {result:?}");
+        let deck = read();
+        let run = &deck["states"][1]["props"]["title"]["runs"][1];
+        assert_eq!(run["quote"], quote);
+        assert_eq!(run["text"], count);
+        assert_eq!(deck["spine"]["sections"][1]["beats"][0]["claim"], format!("Orders: {count}"));
+    }
+}
+
+#[test]
 fn notes_and_descriptions_that_say_a_figure_follow_it() {
     // PLAN 2.90: where the quoted figure shows (`revenue`), its notes, the beat's notes, and the
     // chart's description say $19.4M too, and follow it; `intro`, where the title shows no figure,
