@@ -13,7 +13,7 @@ Charts and tables print numbers and dates with format strings: an encoding's `fo
 | sign | `-` (the default): a minus sign for negatives only. `+`: a plus sign for zero and positives too. `(`: parentheses around negatives. A space: a space for zero and positives. |
 | `$` | The language's currency symbol: `$1.5`, `1,5 €`. |
 | `,` | Thousands grouped with the language's separator. |
-| `.precision` | Digits after the decimal point for `f` and `%`; significant digits for the other types. The default is 6, or 12 with no type, as in d3. |
+| `.precision` | Digits after the decimal point for `f`, `%` and `e`; significant digits for `g`, `r`, `s`, `k` and no type. At least one significant digit is kept: `.0r` prints `0.42` as `0.4`, while `.0f` prints it as `0`. The default is 6, or 12 with no type, as in d3. |
 | `~` | Trailing zeros after the decimal point are dropped, and the point too when nothing follows it. |
 | type | What prints; the table below. |
 
@@ -22,7 +22,7 @@ Charts and tables print numbers and dates with format strings: an encoding's `fo
 | `f` | fixed point | `1234.500` |
 | `d` | an integer; precision is ignored | `1235` |
 | `%` | the value × 100 in fixed point, then the language's percent sign | `123450.000%` |
-| `e` | exponent notation | `1.234e+3` |
+| `e` | exponent notation | `1.235e+3` |
 | `r` | significant digits, in fixed point | `1230` |
 | `g` | `e` when the exponent is below −6 or at least the precision, else `r` | `1.23e+3` |
 | `s` | significant digits with an SI prefix: … µ m (none) k M G T … | `1.23k` |

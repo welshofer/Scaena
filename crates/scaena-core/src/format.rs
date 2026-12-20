@@ -581,7 +581,8 @@ impl NumberFormat {
             let (int, frac) = to_fixed(x, places);
             self.join(&int, &frac, locale)
         };
-        let significant = |x: f64, p: usize| Decimal::round_significant(x, p.max(1) as i32);
+        let digits = p.max(1);
+        let significant = || Decimal::round_significant(x, digits as i32);
         match self.kind {
             Kind::Fixed => (fixed(x, p), String::new()),
             Kind::Integer => (fixed(x, 0), String::new()),
@@ -605,17 +606,14 @@ impl NumberFormat {
                 let d = Decimal::round_significant(x, p as i32 + 1);
                 (self.exponent(&d, p, locale), String::new())
             }
-            Kind::Rounded => {
-                let d = significant(x, p);
-                (self.join_decimal(&d, p, locale), String::new())
-            }
+            Kind::Rounded => (self.join_decimal(&significant(), digits, locale), String::new()),
             Kind::General | Kind::None => {
-                let d = significant(x, p);
+                let d = significant();
                 let exp = if d.is_zero() { 0 } else { d.exp };
-                if exp < -6 || exp >= p as i32 {
-                    (self.exponent(&d, p.max(1) - 1, locale), String::new())
+                if exp < -6 || exp >= digits as i32 {
+                    (self.exponent(&d, digits - 1, locale), String::new())
                 } else {
-                    (self.join_decimal(&d, p, locale), String::new())
+                    (self.join_decimal(&d, digits, locale), String::new())
                 }
             }
             Kind::Si | Kind::Compact if self.tier.is_some() => {
@@ -635,7 +633,7 @@ impl NumberFormat {
                 (self.join(&int, &frac, locale), suffix)
             }
             Kind::Si | Kind::Compact => {
-                let d = significant(x, p);
+                let d = significant();
                 let exp = if d.is_zero() { 0 } else { d.exp };
                 let (tier, suffix) = match self.kind {
                     Kind::Si => {
@@ -648,7 +646,7 @@ impl NumberFormat {
                     }
                 };
                 let scaled = Decimal { digits: d.digits.clone(), exp: d.exp - 3 * tier };
-                (self.join_decimal(&scaled, p, locale), suffix)
+                (self.join_decimal(&scaled, digits, locale), suffix)
             }
         }
     }
@@ -1141,6 +1139,22 @@ mod tests {
         assert_eq!(n(",", 1234567.0), "1,234,567");
         assert_eq!(n(",.2~f", 1500.0), "1,500");
         assert_eq!(n(".2~%", 0.125), "12.5%");
+    }
+
+    #[test]
+    fn zero_significant_precision_still_prints_the_first_digit() {
+        for spec in [".0r", ".0g", ".0k", ".0"] {
+            assert_eq!(n(spec, 0.42), "0.4", "lost the significant digit in {spec}");
+        }
+        assert_eq!(n(".0s", 1.2e-25), "0.1y");
+        assert_eq!(n(".0g", 4.2), "4");
+        assert_eq!(n("$.0~k", -0.25), "\u{2212}$0.3");
+        // These precisions count decimal places instead.
+        assert_eq!(n(".0f", 0.42), "0");
+        assert_eq!(n(".0%", 0.125), "13%");
+        assert_eq!(n(".0e", 4.2), "4e+0");
+        let ticks = NumberFormat::parse(".0k").unwrap().for_ticks(500.0, 5000.0);
+        assert_eq!(ticks.format(1500.0, Locale::of(None)), "2K");
     }
 
     #[test]
