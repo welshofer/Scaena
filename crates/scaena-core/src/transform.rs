@@ -404,7 +404,8 @@ fn groups(table: &Table, keys: &[usize]) -> Vec<Vec<usize>> {
         for &k in keys {
             match &row[k] {
                 Datum::Number(n) => out.push_str(&format!("n{:x}", n.to_bits())),
-                Datum::Text(t) => out.push_str(&format!("t{t}")),
+                // Text may itself contain the separator followed by the next field's tag.
+                Datum::Text(t) => out.push_str(&format!("t{}:{t}", t.len())),
                 Datum::Bool(b) => out.push_str(if *b { "b1" } else { "b0" }),
                 Datum::Date(d) => out.push_str(&format!("d{}", d.0)),
                 Datum::Null => out.push('z'),
@@ -561,6 +562,20 @@ mod tests {
         assert_eq!(long.columns, ["region", "year", "revenue"]);
         assert_eq!(texts(&long, "year")[..2], ["2024", "2025"]);
         assert_eq!(long.rows.len(), 6);
+    }
+
+    #[test]
+    fn text_in_one_group_field_cannot_change_the_next_field() {
+        let row = |a: &str, b: &str, amount| vec![Datum::Text(a.into()), Datum::Text(b.into()), Datum::Number(amount)];
+        let table = Table {
+            columns: vec!["a".into(), "b".into(), "amount".into()],
+            types: vec![ColumnType::String, ColumnType::String, ColumnType::Number],
+            rows: vec![row("a\0tb", "c", 1.0), row("a", "b\0tc", 2.0), row("a\0tb", "c", 3.0)],
+        };
+        let step = json!({ "groupby": ["a", "b"], "aggregate": { "total": "sum(amount)" } });
+        let (totals, from) = traced(table, &[step]).unwrap();
+        assert_eq!(texts(&totals, "total"), ["4", "2"], "distinct text pairs merged");
+        assert_eq!(from, [vec![0, 2], vec![1]]);
     }
 
     #[test]
