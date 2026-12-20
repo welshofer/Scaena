@@ -583,7 +583,7 @@ fn truth(d: &Datum) -> bool {
 
 fn eval(e: &Expr, row: &[Datum], names: &[String]) -> Datum {
     match e {
-        Expr::Number(n) => Datum::Number(*n),
+        Expr::Number(n) => number(*n),
         Expr::Text(t) => Datum::Text(t.clone()),
         Expr::Bool(b) => Datum::Bool(*b),
         Expr::Null => Datum::Null,
@@ -687,7 +687,8 @@ fn call(name: &str, args: &mut dyn Iterator<Item = Datum>) -> Datum {
         // Half away from zero, at `digits` decimals (0 to 15).
         "round" => {
             let digits = num(1).unwrap_or(0.0).clamp(0.0, 15.0) as usize;
-            or_null(num(0).map(|x| (x * TENS[digits]).round() / TENS[digits]))
+            // Scaling an already whole number can overflow or change its last digit.
+            or_null(num(0).map(|x| if x.trunc() == x { x } else { (x * TENS[digits]).round() / TENS[digits] }))
         }
         "min" | "max" => {
             let mut all = values.iter().filter_map(|v| match v {
@@ -794,6 +795,20 @@ mod tests {
         assert_eq!(eval(&mixed), Datum::Number(120.0 + deep as f64 * (240.0 - 30.0) - 90.0));
         let e = parse(&format!("1{} + 'a'", " + 1".repeat(deep))).unwrap().bind(&[], &[]).unwrap_err();
         assert_eq!(e.message, "`+` cannot take a number and text");
+    }
+
+    #[test]
+    fn expressions_keep_only_finite_numeric_results() {
+        assert_eq!(eval("1e400"), Datum::Null, "overflowing literal");
+        assert_eq!(eval("-1e400"), Datum::Null);
+        assert_eq!(eval("1e400 > revenue"), Datum::Bool(false));
+        assert_eq!(eval("coalesce(1e400, cost)"), Datum::Number(90.0));
+    }
+
+    #[test]
+    fn expressions_keep_large_whole_numbers_when_rounded() {
+        assert_eq!(eval("round(1e308, 2)"), Datum::Number(1e308), "finite round");
+        assert_eq!(eval("round(-1e308, 15)"), Datum::Number(-1e308));
     }
 
     #[test]
