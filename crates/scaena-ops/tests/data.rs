@@ -271,6 +271,10 @@ fn a_column_renamed_is_renamed_through_the_deck() {
     deck["states"][1]["props"]["title"]["runs"] = json!([{ "text": "Pro hit " }, { "text": "$19.4", "quote": quote }]);
     deck["states"][1]["props"]["title"].as_object_mut().unwrap().shift_remove("text");
     deck["nodes"]["rev"]["dataTransform"] = json!([{ "filter": "revenue > 0" }]);
+    deck["overrides"] = json!({
+        "rev": { "y": { "field": "revenue" }, "dataTransform": [{ "filter": "revenue >= 0" }] },
+        "title": { "runs": [{ "text": "$19.4", "quote": quote }] }
+    });
     std::fs::write(&path, serde_json::to_string_pretty(&deck).unwrap()).unwrap();
     let was = csv(&dir);
     let renamed =
@@ -284,6 +288,9 @@ fn a_column_renamed_is_renamed_through_the_deck() {
     assert_eq!(deck["nodes"]["rev"]["y"]["field"], json!("revenue_musd"));
     assert_eq!(deck["nodes"]["rev"]["dataTransform"], json!([{ "filter": "revenue_musd > 0" }]));
     assert_eq!(deck["states"][1]["props"]["title"]["runs"][1]["quote"]["column"], json!("revenue_musd"));
+    assert_eq!(deck["overrides"]["rev"]["y"]["field"], "revenue_musd");
+    assert_eq!(deck["overrides"]["rev"]["dataTransform"][0]["filter"], "revenue_musd >= 0");
+    assert_eq!(deck["overrides"]["title"]["runs"][0]["quote"]["column"], "revenue_musd");
     // A name the source has already, or a column it has not, is refused, naming why.
     let taken = edit(&dir, "q3", json!([{ "op": "rename", "column": "product", "to": "quarter" }]), false);
     assert!(taken.unwrap_err().message.contains("has a column `quarter` already"));
