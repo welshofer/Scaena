@@ -149,6 +149,32 @@ fn a_figure_that_quotes_the_data_is_set_again_with_its_claim() {
     assert!(set.added.iter().all(|f| f.code != "W427"), "{:?}", set.added);
 }
 
+#[test]
+fn swapping_two_quotes_updates_the_original_words_once() {
+    let dir = revenue("swap-quotes");
+    let path = dir.join("deck.json");
+    let mut deck: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let quote = |row| json!({ "data": "@q3", "row": row, "column": "revenue", "format": "$.1f" });
+    deck["states"][1]["props"]["title"] = json!({ "runs": [
+        { "text": "$23.9", "quote": quote(9) }, { "text": " vs " }, { "text": "$19.4", "quote": quote(10) }
+    ] });
+    deck["spine"]["sections"][1]["beats"][0]["claim"] = json!("Core $23.9M vs Pro $19.4M.");
+    deck["states"][1]["notes"] = json!("Pro $19.4M, Core $23.9M. Repeat: $19.4M.");
+    std::fs::write(&path, serde_json::to_vec(&deck).unwrap()).unwrap();
+    let swap = json!([
+        { "op": "set", "row": 9, "column": "revenue", "value": 19.4 },
+        { "op": "set", "row": 10, "column": "revenue", "value": 23.9 }
+    ]);
+    let edited = edit(&dir, "q3", swap, false).unwrap();
+    assert!(edited.edited, "{edited:?}");
+    let deck: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let runs = &deck["states"][1]["props"]["title"]["runs"];
+    assert_eq!(runs[0]["text"], "$19.4");
+    assert_eq!(runs[2]["text"], "$23.9");
+    assert_eq!(deck["spine"]["sections"][1]["beats"][0]["claim"], "Core $19.4M vs Pro $23.9M.", "cascaded swap");
+    assert_eq!(deck["states"][1]["notes"], "Pro $23.9M, Core $19.4M. Repeat: $23.9M.");
+}
+
 /// A quote that names its row by index keeps to that row as rows are added before it or taken
 /// away (R1's agent dogfood 10: a month added at the top of a sheet set "Burn fell to $290K in
 /// April", March's burn), and one on a row taken away quotes no more, its words as they were.
