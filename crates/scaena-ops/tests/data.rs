@@ -330,6 +330,26 @@ fn lint_judges_a_forecasts_date_only_when_handed_one() {
 }
 
 #[test]
+fn a_rename_cannot_switch_an_ascending_sort_to_a_different_column() {
+    let dir = revenue("rename-sort");
+    let path = dir.join("deck.json");
+    let mut deck: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    deck["nodes"]["rev"]["dataTransform"] = json!([{ "sort": ["quarter", "revenue"] }]);
+    let original = serde_json::to_vec(&deck).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let data = csv(&dir);
+    let edits = json!([
+        { "op": "set", "row": 0, "column": "revenue", "value": 21 },
+        { "op": "rename", "column": "revenue", "to": "-customers" }
+    ]);
+    let Err(why) = edit(&dir, "q3", edits, false) else { panic!("rename changed the sort") };
+    assert_eq!(why.op, Some(1));
+    assert!(why.message.contains("sort") && why.message.contains("-customers"), "{why}");
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert_eq!(csv(&dir), data);
+}
+
+#[test]
 fn a_column_renamed_is_renamed_through_the_deck() {
     // R1's dogfood 10, F7: a header renamed in its file left every chart that read it E103. A
     // rename names it anew in the file's header, the schema, the chart, its transform, and the
