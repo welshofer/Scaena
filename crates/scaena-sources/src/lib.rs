@@ -185,8 +185,8 @@ pub struct Packed {
 
 /// `sources`, each a name and its text, packed as Vzestup's `assembleSourceContent` packs them:
 /// `=== SOURCE: name ===`, the text, a blank line; in order, the first given the room first,
-/// the whole held to `most` bytes, a source cut short where it runs over, with the room for
-/// less than a useful slice said and left out.
+/// the whole held to `most` bytes. A source that does not fit is cut short, or left out and
+/// reported where there is room for less than a useful slice.
 pub fn pack(sources: &[(String, String)], most: usize) -> Packed {
     let mut text = String::new();
     let mut each = Vec::new();
@@ -203,12 +203,13 @@ pub fn pack(sources: &[(String, String)], most: usize) -> Packed {
         let body = &*quoted(body);
         let footer = "\n\n";
         let remaining = most.saturating_sub(text.len());
-        if remaining <= header.len() + 200 {
+        let room = remaining.saturating_sub(header.len() + footer.len());
+        if body.len() > room && remaining <= header.len() + 200 {
             truncated = true;
             each.push((name.clone(), 0, true));
             continue;
         }
-        let (body, cut) = truncate(body, remaining - header.len() - footer.len());
+        let (body, cut) = truncate(body, room);
         truncated |= cut;
         let piece = format!("{header}{body}{footer}");
         each.push((name.clone(), piece.len(), cut));
@@ -419,6 +420,22 @@ mod tests {
         let g = ground(&[report, notes], 32 << 20, "x").unwrap();
         assert_eq!((g.given[0].bytes, g.given[0].truncated), (1_700_000, false));
         assert_eq!(g.given[1].bytes, "=== SOURCE: notes.md ===\nWords.\n\n".len());
+    }
+
+    #[test]
+    fn a_short_source_that_fits_needs_no_partial_excerpt() {
+        let note = "=== SOURCE: note.md ===\nCafé\n\n";
+        let size = SOURCE_CONTENT_CAP - "=== SOURCE: brief.txt ===\n\n\n".len() - note.len();
+        let mut brief = read("brief.txt", &vec![b'x'; size]).unwrap();
+        let last = read("note.md", "Café".as_bytes()).unwrap();
+        let given = ground(&[brief.clone(), last.clone()], 0, "test").unwrap();
+        assert_eq!((given.given[1].bytes, given.given[1].truncated), (note.len(), false));
+        let content = given.content.unwrap();
+        assert_eq!(content.len(), SOURCE_CONTENT_CAP);
+        assert!(content.ends_with(note));
+        brief.text.push('x');
+        let cut = ground(&[brief, last], 0, "test").unwrap();
+        assert_eq!((cut.given[1].bytes, cut.given[1].truncated), (0, true));
     }
 
     #[test]
