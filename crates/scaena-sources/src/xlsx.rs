@@ -77,7 +77,7 @@ pub fn sheets(bytes: &[u8]) -> Result<Vec<Sheet>, SourceError> {
     let workbook = pkg.part("xl/workbook.xml", "it has no xl/workbook.xml: not a workbook")?;
     let rels = pkg.rels("xl/workbook.xml");
     let strings: Vec<String> =
-        pkg.xml("xl/sharedStrings.xml").map(|sst| sst.all("si").map(rich).collect()).unwrap_or_default();
+        pkg.optional_part("xl/sharedStrings.xml")?.map(|sst| sst.all("si").map(rich).collect()).unwrap_or_default();
     let mut out = Vec::new();
     // Each part read once, and the cells read counted across the workbook: sheets that all name
     // one dense part are not read again and again (lift-up 20261110 SEC-2).
@@ -92,7 +92,7 @@ pub fn sheets(bytes: &[u8]) -> Result<Vec<Sheet>, SourceError> {
         if held >= MOST_WORKBOOK_CELLS || !read.insert(target.clone()) {
             continue;
         }
-        let Some(doc) = pkg.xml(&target) else { continue };
+        let Some(doc) = pkg.optional_part(&target)? else { continue };
         out.push(Sheet { name, rows: rows(&doc, &strings, &mut held)? });
     }
     Ok(out)

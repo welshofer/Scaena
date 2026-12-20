@@ -95,6 +95,18 @@ fn a_workbook_reads_each_sheet_under_its_name() {
     let flags = read("flags.xlsx", &book).unwrap();
     assert_eq!(flags.sheets[0].rows[0], ["", "FALSE", "TRUE", "TRUE", "unknown"]);
     assert_eq!(flags.text, "## Sheet: Revenue\n\tFALSE\tTRUE\tTRUE\tunknown");
+
+    for broken in ["xl/worksheets/sheet2.xml", "xl/sharedStrings.xml"] {
+        let book = package(&[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row><c><v>42</v></c></row></sheetData></worksheet>"),
+            (broken, "<unfinished>"),
+        ]);
+        let Err(why) = read("sales.xlsx", &book) else { panic!("silently skipped {broken}") };
+        let why = why.to_string();
+        assert!(why.contains(broken) && why.contains("not XML"), "{why}");
+    }
 }
 
 #[test]
