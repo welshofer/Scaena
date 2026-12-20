@@ -8,8 +8,8 @@ use crate::expr;
 use serde_json::{Map, Value, json};
 
 /// The JSON Patch that renames column `from` of source `name` to `to` through the deck `doc`:
-/// a `replace` of each part it changes, the source's declaration, each node, and each state's
-/// props for a node. Why not, where a transform's expression does not read, or makes a column
+/// a `replace` of each part it changes, the source's declaration, each node, its state deltas
+/// and overrides. Why not, where a transform's expression does not read, or makes a column
 /// named `to` that the rename would read as the source's.
 pub fn renaming(doc: &Value, name: &str, from: &str, to: &str) -> Result<Vec<Value>, String> {
     let source = format!("@{name}");
@@ -51,19 +51,26 @@ pub fn renaming(doc: &Value, name: &str, from: &str, to: &str) -> Result<Vec<Val
             ops.push(json!({ "op": "replace", "path": format!("/nodes/{}", token(id)), "value": renamed }));
         }
     }
-    for (i, state) in states.iter().enumerate() {
-        for (id, props) in state.get("props").and_then(Value::as_object).into_iter().flatten() {
+    let deltas = states.iter().enumerate().map(|(i, state)| (Some(i), state.get("props")));
+    for (state, entries) in deltas.chain([(None, doc.get("overrides"))]) {
+        for (id, props) in entries.and_then(Value::as_object).into_iter().flatten() {
             let mut renamed = props.clone();
+            // A state can pass its fields to a later state reading another source. Only a
+            // source in the overrides fixes which source the delta reads in every state.
+            let fixed = if state.is_none() { props.get("data") } else { None };
             if let Some(node) = nodes.and_then(|n| n.get(id))
-                && reads(id, node)
+                && fixed.map_or_else(|| reads(id, node), |data| data == &source)
             {
-                // The transform the state reads through: its own, else its node's.
+                // The transform the delta reads through: its own, else its node's.
                 let through = props.get("dataTransform").or_else(|| node.get("dataTransform")).cloned();
                 reader(&mut renamed, through.as_ref(), from, to)?;
             }
             quotes(&mut renamed, &source, from, to)?;
             if &renamed != props {
-                let path = format!("/states/{i}/props/{}", token(id));
+                let path = match state {
+                    Some(i) => format!("/states/{i}/props/{}", token(id)),
+                    None => format!("/overrides/{}", token(id)),
+                };
                 ops.push(json!({ "op": "replace", "path": path, "value": renamed }));
             }
         }
@@ -264,6 +271,24 @@ fn token(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overriding_reader_uses_its_own_source() {
+        let mut doc = json!({
+            "nodes": { "a": { "data": "@x" }, "b": { "data": "@y" }, "c": { "data": "@x" } },
+            "states": [{ "props": { "c": { "data": "@y", "y": { "field": "cost" } } } }],
+            "overrides": {
+                "a": { "data": "@y", "y": { "field": "cost" } },
+                "b": { "data": "@x", "y": { "field": "cost" } },
+                "c": { "data": "@x" }
+            }
+        });
+        let ops = renaming(&doc, "x", "cost", "price").unwrap();
+        crate::patch::apply(&mut doc, &ops).unwrap();
+        assert_eq!(doc["overrides"]["a"]["y"]["field"], "cost");
+        assert_eq!(doc["overrides"]["b"]["y"]["field"], "price");
+        assert_eq!(doc["states"][0]["props"]["c"]["y"]["field"], "price");
+    }
 
     #[test]
     fn a_transform_reads_the_column_by_its_new_name_while_it_reaches() {
