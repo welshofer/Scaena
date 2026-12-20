@@ -313,11 +313,18 @@ impl Step {
         let keys = self.groupby(o, &table)?;
         // The new columns: the pivot field's values, in the order they first appear.
         let mut heads: Vec<String> = Vec::new();
+        let mut indices = HashMap::new();
+        let mut columns = Vec::with_capacity(table.rows.len());
         for row in &table.rows {
-            let head = row[by].label();
-            if !matches!(row[by], Datum::Null) && !heads.contains(&head) {
-                heads.push(head);
+            if matches!(row[by], Datum::Null) {
+                columns.push(None);
+                continue;
             }
+            let index = indices.entry(row[by].label()).or_insert_with_key(|head| {
+                heads.push(head.clone());
+                heads.len() - 1
+            });
+            columns.push(Some(*index));
         }
         if let Some(h) = heads.iter().find(|h| keys.iter().any(|&k| table.columns[k] == **h)) {
             return Err(self.wrong(&["pivot"], format!("the value `{h}` would be a column twice")));
@@ -330,9 +337,13 @@ impl Step {
         let mut made = Vec::new();
         for members in groups(&table, &keys) {
             let mut row: Vec<Datum> = keys.iter().map(|&k| table.rows[members[0]][k].clone()).collect();
-            for head in &heads {
-                let cell: Vec<usize> =
-                    members.iter().copied().filter(|&r| table.rows[r][by].label() == *head).collect();
+            let mut cells = vec![Vec::new(); heads.len()];
+            for &r in &members {
+                if let Some(c) = columns[r] {
+                    cells[c].push(r);
+                }
+            }
+            for cell in cells {
                 row.push(match cell.is_empty() {
                     true => Datum::Null,
                     false => compute(op, cell.iter().map(|&r| &table.rows[r][value]), cell.len(), false),
@@ -550,6 +561,20 @@ mod tests {
         assert_eq!(long.columns, ["region", "year", "revenue"]);
         assert_eq!(texts(&long, "year")[..2], ["2024", "2025"]);
         assert_eq!(long.rows.len(), 6);
+    }
+
+    #[test]
+    fn a_missing_pivot_key_does_not_contribute_to_an_empty_string() {
+        let mut table = sales();
+        table.rows[0][0] = Datum::Null;
+        table.rows[1][0] = Datum::Text(String::new());
+        table.rows[2][0] = Datum::Null;
+        let step = json!({ "pivot": "region", "value": "revenue", "groupby": "year" });
+        let (wide, from) = traced(table, &[step]).unwrap();
+        assert_eq!(wide.columns, ["year", "", "EU", "APAC"]);
+        assert_eq!(column(&wide, ""), [Datum::Number(7.0), Datum::Null], "missing key counted as empty");
+        assert_eq!(column(&wide, "EU"), [Datum::Null, Datum::Number(0.0)]);
+        assert_eq!(from, [vec![0, 1], vec![2, 3, 4]]);
     }
 
     #[test]
