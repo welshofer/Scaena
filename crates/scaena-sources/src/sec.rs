@@ -406,6 +406,8 @@ fn entities(text: &str) -> String {
     out.push_str(rest);
     out.chars()
         .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'))
+        // Only the table reader inserts tabs that separate cells.
+        .map(|c| if c == '\t' { ' ' } else { c })
         .collect()
 }
 
@@ -414,13 +416,13 @@ fn tidy(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
         let line: String = line.split([' ', '\u{a0}']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-        let line = line.trim().to_string();
+        let line = line.trim_matches(|c: char| c != '\t' && c.is_whitespace()).to_string();
         if line.is_empty() && lines.last().is_none_or(|l| l.is_empty()) {
             continue;
         }
         lines.push(line);
     }
-    lines.join("\n").trim().to_string()
+    lines.join("\n").trim_end_matches('\n').to_string()
 }
 
 /// The source the filings make (Vzestup's `composeEdgarSource`): its name, and its text, a
@@ -562,6 +564,16 @@ mod tests {
             filing_text(html),
             "## Item 7. Management\u{2019}s Discussion\n\nNet sales rose 2%.\n\nSegment\t2024\nAmericas\t$167,045\n\n- iPhone\n- Mac"
         );
+    }
+
+    #[test]
+    fn filing_tables_keep_empty_cells_at_either_edge() {
+        let table = "<table><tr><th></th><th>2024</th><th>2025</th></tr>\
+                     <tr><td>Sales</td><td></td><td>42</td></tr>\
+                     <tr><td></td><td></td><td></td></tr>\
+                     <tr><td>Cost</td><td>10</td><td></td></tr></table>";
+        assert_eq!(filing_text(table), "\t2024\t2025\nSales\t\t42\nCost\t10\t");
+        assert_eq!(filing_text("\t<p>  Net\tsales </p>\t"), "Net sales");
     }
 
     #[test]
