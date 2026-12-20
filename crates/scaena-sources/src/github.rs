@@ -830,12 +830,15 @@ pub fn compose(r: &RepoRef, meta: Option<&Metadata>, files: &[File]) -> Result<(
         .filter(|(p, f)| f.data.is_some() && ranked_doc(p))
         .map(|(p, f)| (rank(p, f.size, design), p, *f))
         .collect();
-    // Deck material the archive read none of, each past [`MAX_FILE`] on its own or past
-    // [`MAX_KEPT`] with the rest: named all the same, so the model is never left to think a
-    // repository's largest documents are not there (W1's dogfood 18).
+    // The archive can run out of room, and in the browser an individual GET can fail.
+    // Only a file past MAX_FILE is known to be too large on its own.
     let mut unread: Vec<(&String, u64)> = scoped
         .iter()
-        .filter(|(p, f)| f.data.is_none() && f.size > 0 && (ranked_doc(p) || MANIFESTS.contains(&p.as_str())))
+        .filter(|(p, f)| {
+            f.data.is_none()
+                && f.size > 0
+                && (root_doc(p) == Some("readme") || ranked_doc(p) || MANIFESTS.contains(&p.as_str()))
+        })
         .map(|(p, f)| (p, f.size))
         .collect();
     unread.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -901,13 +904,16 @@ pub fn compose(r: &RepoRef, meta: Option<&Metadata>, files: &[File]) -> Result<(
     }
     if !unread.is_empty() {
         m.push(String::new());
+        let all_large = unread.iter().all(|(_, size)| *size > MAX_FILE);
+        let reason = if all_large { " \u{2014} too large for this pack" } else { "" };
         m.push(format!(
-            "Present in this repository but NOT read \u{2014} too large for this pack ({} {}):",
+            "Present in this repository but NOT read{reason} ({} {}):",
             unread.len(),
             if unread.len() == 1 { "document" } else { "documents" }
         ));
         for (path, size) in unread.iter().take(LIST_LIMIT) {
-            m.push(format!("  - {path} \u{2014} {}", kb(*size as usize)));
+            let note = if !all_large && *size > MAX_FILE { " (too large for this pack)" } else { "" };
+            m.push(format!("  - {path} \u{2014} {}{note}", kb(*size as usize)));
         }
         if unread.len() > LIST_LIMIT {
             m.push(format!("  - \u{2026}and {} more", unread.len() - LIST_LIMIT));
