@@ -284,7 +284,8 @@ pub struct Inferred {
 pub fn infer(path: &str, bytes: &[u8]) -> Result<Inferred, DataError> {
     let text = std::str::from_utf8(bytes).map_err(|_| DataError::Bad(format!("`{path}` is not UTF-8")))?;
     // A CSV with a header and no rows still names its columns.
-    let (records, columns) = if path.ends_with(".csv") {
+    let shared_header = path.ends_with(".csv");
+    let (records, columns) = if shared_header {
         csv(text).map(|(header, records)| (records, header))
     } else if path.ends_with(".json") {
         serde_json::from_str::<Value>(text).map_err(|e| e.to_string()).and_then(|rows| json_rows(&rows)).map(
@@ -308,12 +309,19 @@ pub fn infer(path: &str, bytes: &[u8]) -> Result<Inferred, DataError> {
         (ColumnType::String, _) => true,
         _ => false,
     };
+    // CSV rows share the checked header. A repeated name still reads its first field;
+    // JSON objects can order their keys differently or omit one altogether.
+    let mut first = BTreeMap::new();
     let types = columns
         .iter()
-        .map(|column| {
+        .enumerate()
+        .map(|(i, column)| {
+            let fixed = shared_header.then(|| *first.entry(column).or_insert(i));
             let values: Vec<&Value> = records
                 .iter()
-                .filter_map(|(header, values)| header.iter().position(|c| c == column).map(|i| &values[i]))
+                .filter_map(|(header, values)| {
+                    fixed.or_else(|| header.iter().position(|c| c == column)).map(|i| &values[i])
+                })
                 .collect();
             let empty = values.iter().all(|v| fits(ColumnType::Number, v) && fits(ColumnType::Boolean, v));
             if empty {
