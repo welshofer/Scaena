@@ -435,7 +435,9 @@ impl Linting {
 fn w427(deck: &Deck, data: &DataFiles) -> Vec<Finding> {
     let Ok(doc) = serde_json::to_value(deck) else { return Vec::new() };
     let mut out = Vec::new();
-    for s in scaena_core::quotes::stale(deck, &doc, data) {
+    let stale = scaena_core::quotes::stale(deck, &doc, data);
+    let words = scaena_core::quotes::requoted_words(&stale);
+    for s in &stale {
         let text = format!("{}/text", s.path);
         out.push(
             Finding::new(
@@ -458,7 +460,9 @@ fn w427(deck: &Deck, data: &DataFiles) -> Vec<Finding> {
                     ),
                 )
                 .at(said.path.clone())
-                .fix(vec![serde_json::json!({ "op": "replace", "path": said.path, "value": said.text })]),
+                .fix(vec![
+                    serde_json::json!({ "op": "replace", "path": said.path, "value": words[said.path.as_str()] }),
+                ]),
             );
         }
     }
