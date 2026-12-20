@@ -414,14 +414,12 @@ struct Record {
     blank: bool,
 }
 
-/// `text`'s records, as the reader reads them (`csv_rows`), and its line ending: the first
-/// record's, else `\n`.
-fn records(text: &str) -> (Vec<Record>, &'static str) {
+/// `text`'s records, including the blank lines the reader (`csv_rows`) skips.
+fn records(text: &str) -> Vec<Record> {
     let bytes = text.as_bytes();
     // The reader passes over every byte-order mark at the start.
     let mut at = text.len() - text.trim_start_matches('\u{FEFF}').len();
     let mut records = Vec::new();
-    let mut ending = None;
     let mut width = None;
     while at < bytes.len() {
         let start = at;
@@ -447,18 +445,8 @@ fn records(text: &str) -> (Vec<Record>, &'static str) {
                     field = i + 1;
                     decoded.clear();
                 }
-                (false, '\r') if bytes.get(i + 1) == Some(&b'\n') => {
-                    ending.get_or_insert("\r\n");
-                    break (i, i + 2);
-                }
-                (false, '\n') => {
-                    ending.get_or_insert("\n");
-                    break (i, i + 1);
-                }
-                (false, '\r') => {
-                    ending.get_or_insert("\r");
-                    break (i, i + 1);
-                }
+                (false, '\r') if bytes.get(i + 1) == Some(&b'\n') => break (i, i + 2),
+                (false, '\n' | '\r') => break (i, i + 1),
                 (false, c) => decoded.push(c),
             }
             i += c.len_utf8();
@@ -471,12 +459,13 @@ fn records(text: &str) -> (Vec<Record>, &'static str) {
         records.push(Record { fields, start, end, next, blank });
         at = next;
     }
-    (records, ending.unwrap_or("\n"))
+    records
 }
 
 /// The CSV `text` with `edit` made.
 fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Result<String, String> {
-    let (all, ending) = records(text);
+    let all = records(text);
+    let before_last = all.iter().rev().nth(1);
     let read: Vec<&Record> = all.iter().filter(|r| !r.blank).collect();
     let (header, rows) = read.split_first().ok_or("no header row")?;
     let quoted = |record: &Record, i: usize| record.fields.get(i).is_some_and(|f| text[f.clone()].starts_with('"'));
@@ -501,6 +490,12 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Re
             let at = row.unwrap_or(rows.len());
             // The row before it, else the one it goes before, sets the quoting.
             let like = if at > 0 { rows.get(at - 1) } else { rows.first() };
+            let model = like.copied().unwrap_or(header);
+            let ending = if model.next > model.end {
+                &text[model.end..model.next]
+            } else {
+                before_last.map_or("\n", |r| &text[r.end..r.next])
+            };
             let line = (0..columns.len())
                 .map(|i| {
                     let (value, kind) = values
@@ -542,8 +537,8 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Re
                 out.push_str(&text[..record.start]);
                 out.push_str(&text[record.next..]);
             } else {
-                // The last line, with no ending: the ending before it goes, so none follows the rest.
-                let before = if *row > 0 { rows[*row - 1] } else { header };
+                // Only the preceding physical separator goes, even after a blank line.
+                let before = before_last.ok_or(UNREAD)?;
                 out.push_str(&text[..before.end]);
                 out.push_str(&text[record.end..]);
             }
@@ -722,7 +717,7 @@ fn key_len(text: &str, at: usize) -> usize {
 /// The CSV file `text` with its header at `index` named `to`, every other byte as it was: the
 /// field quoted as it was, or where it has to be.
 fn csv_renamed(text: &str, index: usize, to: &str) -> Result<String, String> {
-    let (all, _) = records(text);
+    let all = records(text);
     let header = all.iter().find(|r| !r.blank).ok_or("no header row")?;
     let field = header.fields.get(index).ok_or(UNREAD)?;
     let quoted = text[field.clone()].trim_start().starts_with('"');
@@ -972,6 +967,20 @@ mod tests {
         assert_eq!(open, "quarter,rev,note\nQ1,1,x\n,,y");
         let empty = edited(CSV, "data/q.csv", "quarter,rev,note\n", add(None, &[("rev", "4")])).unwrap();
         assert_eq!(empty, "quarter,rev,note\n,4,\n");
+    }
+
+    #[test]
+    fn row_edits_use_the_adjacent_record_separator() {
+        let header = "\u{FEFF}quarter,rev,note\r\n";
+        let before = format!("{header}\"Q1\",1,\"two\nlines\"\n");
+        let path = "data/q.csv";
+        let last = format!("{before}\r\nQ2,2,b");
+        let removed = edited(CSV, path, &last, RowEdit::Remove { row: 1 }).unwrap();
+        assert_eq!(removed, before, "lost a blank line");
+        let inserted = edited(CSV, path, &last, add(Some(1), &[("quarter", "QX")])).unwrap();
+        assert_eq!(inserted, format!("{before}\r\n\"QX\",,\"\"\nQ2,2,b"));
+        let appended = edited(CSV, path, &format!("{before}Q2,2,b"), add(None, &[("rev", "3")])).unwrap();
+        assert_eq!(appended, format!("{before}Q2,2,b\n,3,"));
     }
 
     /// A row taken away takes its line with it; the last, with no line ending after it, takes the
