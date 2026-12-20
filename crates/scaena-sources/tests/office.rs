@@ -178,6 +178,17 @@ fn a_deck_reads_its_slides_notes_charts_and_sections() {
         "# Tidewater Q3\n\n## Slide 1: Shipping's carbon bill\n3% of global CO2\nPort\t\tShare\nNew York\t\t17%\n\n# Section: Proof\n\n## Slide 2: Revenue tripled\nFour ports live\nChart \"Revenue ($M)\" (bar):\n  Revenue [$#,##0.0]: 2024=0.4, 2025=\u{2014}, 2026=4.1\nSpeaker notes: Pause on the jump."
     );
     assert!(s.sheets.is_empty());
+    // The same categories and numbers can be written directly rather than in a reference cache.
+    let literal = chart
+        .replace("<c:cat><c:strRef><c:strCache>", "<c:cat><c:strLit>")
+        .replace("</c:strCache></c:strRef></c:cat>", "</c:strLit></c:cat>")
+        .replace("<c:numRef><c:numCache>", "<c:numLit>")
+        .replace("</c:numCache></c:numRef>", "</c:numLit>");
+    let transcribed = |xml: &str| {
+        let part = scaena_sources::xml::parse(xml).unwrap();
+        scaena_sources::pptx::chart_text(&scaena_sources::pptx::chart(&part).unwrap())
+    };
+    assert_eq!(transcribed(&literal), transcribed(chart));
     // No slide of it is a slide of the deck: only these words reach the model.
     assert!(read("pitch.pptx", b"not a zip").is_err());
 }

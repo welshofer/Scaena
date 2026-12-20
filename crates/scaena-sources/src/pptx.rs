@@ -177,15 +177,21 @@ fn kind(local: &str) -> String {
 /// The most points of a series read: a point indexed past it is left out.
 const MOST_POINTS: usize = 4_096;
 
-/// The cached points of a `cat`, `val`, or `tx`, in order by their index, gaps empty.
-fn points(container: Option<&Element>) -> Vec<String> {
-    let Some(c) = container else { return Vec::new() };
+/// The part holding a series' points and format: a reference cache or the literal data.
+fn point_data(c: &Element) -> &Element {
     let scope = c.child("numRef").or_else(|| c.child("strRef")).or_else(|| c.child("multiLvlStrRef")).unwrap_or(c);
-    let cache = scope
+    scope
         .child("numCache")
         .or_else(|| scope.child("strCache"))
         .or_else(|| scope.child("multiLvlStrCache").and_then(|m| m.child("lvl")))
-        .unwrap_or(scope);
+        .or_else(|| scope.child("numLit"))
+        .or_else(|| scope.child("strLit"))
+        .unwrap_or(scope)
+}
+
+/// The points of a `cat`, `val`, or `tx`, in order by their index, gaps empty.
+fn points(container: Option<&Element>) -> Vec<String> {
+    let Some(cache) = container.map(point_data) else { return Vec::new() };
     let mut by_index: Vec<(usize, String)> = cache
         .all("pt")
         .filter_map(|pt| {
@@ -223,9 +229,8 @@ pub fn chart(doc: &Element) -> Option<Chart> {
         }
         let val = ser.child("val");
         if format.is_none() {
-            let scope = val.and_then(|v| v.child("numRef")).or(val);
-            format = scope
-                .and_then(|s| s.child("numCache"))
+            format = val
+                .map(point_data)
                 .and_then(|c| c.child("formatCode"))
                 .map(|f| f.text().trim().to_string())
                 .filter(|f| !f.is_empty());
