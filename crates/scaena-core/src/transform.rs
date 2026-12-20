@@ -130,7 +130,7 @@ impl Step {
         }
         let Table { columns, types, rows } = table;
         let (rows, from): (Vec<_>, Rows) =
-            rows.into_iter().zip(from).filter(|(r, _)| test.eval(r, &columns) == Datum::Bool(true)).unzip();
+            rows.into_iter().zip(from).filter(|(r, _)| test.on_row(r) == Datum::Bool(true)).unzip();
         Ok((Table { columns, types, rows }, from))
     }
 
@@ -142,7 +142,7 @@ impl Step {
         };
         for (name, src) in derived {
             let e = self.bind(&table, src, &["derive", name])?;
-            let values: Vec<Datum> = table.rows.iter().map(|r| e.eval(r, &table.columns)).collect();
+            let values: Vec<Datum> = table.rows.iter().map(|r| e.on_row(r)).collect();
             let c = match table.column(name) {
                 Some(c) => c,
                 None => {
