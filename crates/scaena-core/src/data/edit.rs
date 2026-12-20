@@ -429,6 +429,7 @@ fn records(text: &str) -> (Vec<Record>, &'static str) {
     let mut at = text.len() - text.trim_start_matches('\u{FEFF}').len();
     let mut records = Vec::new();
     let mut ending = None;
+    let mut width = None;
     while at < bytes.len() {
         let start = at;
         let mut fields = Vec::new();
@@ -470,8 +471,10 @@ fn records(text: &str) -> (Vec<Record>, &'static str) {
             i += c.len_utf8();
         };
         fields.push(field..end);
-        // A record of one empty field, as a blank line or `""` alone is: the reader passes over it.
-        let blank = fields.len() == 1 && decoded.is_empty();
+        let blank = fields.len() == 1 && decoded.is_empty() && (start == end || width != Some(1));
+        if !blank {
+            width.get_or_insert(fields.len());
+        }
         records.push(Record { fields, start, end, next, blank });
         at = next;
     }
@@ -484,6 +487,10 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Re
     let read: Vec<&Record> = all.iter().filter(|r| !r.blank).collect();
     let (header, rows) = read.split_first().ok_or("no header row")?;
     let quoted = |record: &Record, i: usize| record.fields.get(i).is_some_and(|f| text[f.clone()].starts_with('"'));
+    let field_text = |value: &str, kind, quote| {
+        let field = csv_field(value, kind, quote);
+        if columns.len() == 1 && field.is_empty() { "\"\"".to_string() } else { field }
+    };
     let index = |column: &str| columns.iter().position(|c| c == column).expect("checked against the columns");
     let mut out = String::with_capacity(text.len() + 64);
     match edit {
@@ -494,7 +501,7 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Re
             let i = index(column);
             let field = record.fields.get(i).ok_or(UNREAD)?.clone();
             out.push_str(&text[..field.start]);
-            out.push_str(&csv_field(value, *kind, quoted(record, i)));
+            out.push_str(&field_text(value, *kind, quoted(record, i)));
             out.push_str(&text[field.end..]);
         }
         RowEdit::Add { row, .. } => {
@@ -507,7 +514,7 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Re
                         .iter()
                         .find(|(c, ..)| index(c) == i)
                         .map_or(("", ColumnType::String), |(_, v, k)| (v.as_str(), *k));
-                    csv_field(value, kind, like.is_some_and(|r| quoted(r, i)))
+                    field_text(value, kind, like.is_some_and(|r| quoted(r, i)))
                 })
                 .collect::<Vec<_>>()
                 .join(",");
@@ -908,6 +915,24 @@ mod tests {
 
     fn add(row: Option<usize>, values: &[(&str, &str)]) -> RowEdit {
         RowEdit::Add { row, values: values.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect() }
+    }
+
+    #[test]
+    fn clearing_the_only_field_keeps_its_row() {
+        let source = r#"{"q":{"source":"data/q.csv","schema":{"value":"number"}}}"#;
+        let path = "data/q.csv";
+        let text = "\u{FEFF}value\r\n1\r\n\r\n2\r\n3";
+        let cleared = edited(source, path, text, set(1, "value", "  ")).unwrap();
+        assert_eq!(cleared, "\u{FEFF}value\r\n1\r\n\r\n\"\"\r\n3");
+        let added = edited(source, path, &cleared, add(None, &[])).unwrap();
+        assert_eq!(added, "\u{FEFF}value\r\n1\r\n\r\n\"\"\r\n3\r\n\"\"");
+        let file = BTreeMap::from([(path.to_string(), added.as_bytes().to_vec())]);
+        let table = crate::data::load(&deck(source), &file, "q").unwrap();
+        assert_eq!(table.rows, [[Datum::Number(1.0)], [Datum::Null], [Datum::Number(3.0)], [Datum::Null]]);
+        let filled = edited(source, path, &added, set(3, "value", "4")).unwrap();
+        assert_eq!(filled, "\u{FEFF}value\r\n1\r\n\r\n\"\"\r\n3\r\n\"4\"");
+        let removed = edited(source, path, &cleared, RowEdit::Remove { row: 1 }).unwrap();
+        assert_eq!(removed, "\u{FEFF}value\r\n1\r\n\r\n3");
     }
 
     /// A cell rewrites its field alone: the byte-order mark, the line endings, every quote, and
