@@ -39,6 +39,23 @@ fn a_word_document_reads_with_its_headings_lists_and_tables() {
 }
 
 #[test]
+fn a_word_document_keeps_only_the_current_text_of_a_revision() {
+    let document = r#"<w:document xmlns:w="w"><w:body>
+  <w:p><w:moveFrom w:id="1"><w:r><w:t>Forecast</w:t></w:r></w:moveFrom></w:p>
+  <w:p><w:ins w:id="2"><w:r><w:t>Updated </w:t></w:r></w:ins>
+       <w:moveTo w:id="3"><w:r><w:t>Forecast</w:t></w:r></w:moveTo></w:p>
+  <w:tbl>
+    <w:tr><w:trPr><w:del w:id="4"/></w:trPr><w:tc><w:p><w:r><w:t>10%</w:t></w:r></w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:p><w:r><w:t>Q4</w:t></w:r></w:p></w:tc>
+          <w:tc><w:tcPr><w:cellDel w:id="5"/></w:tcPr><w:p><w:r><w:t>20%</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>30%</w:t></w:r></w:p></w:tc></w:tr>
+  </w:tbl>
+</w:body></w:document>"#;
+    let docx = package(&[("word/document.xml", document)]);
+    assert_eq!(read("revised.docx", &docx).unwrap().text, "Updated Forecast\nQ4\t30%");
+}
+
+#[test]
 fn a_workbook_reads_each_sheet_under_its_name() {
     let workbook = r#"<workbook xmlns="m" xmlns:r="r"><sheets>
   <sheet name="Revenue" sheetId="1" r:id="rId1"/><sheet name="Empty" sheetId="2" r:id="rId2"/></sheets></workbook>"#;
