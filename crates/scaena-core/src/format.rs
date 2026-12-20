@@ -625,11 +625,12 @@ impl NumberFormat {
                     _ if tier == 0 => String::new(),
                     _ => locale.compact[tier as usize - 1].to_string(),
                 };
-                // x / 1000^tier at `p` decimals: round at `p + 3·tier` decimals of x,
-                // exactly, then move the point.
-                let n = exponent_of(x) + 1 + p as i32 + 3 * tier;
+                // Count the digits to keep in the scaled value, but round the original
+                // exactly so moving the decimal point cannot change a tie.
+                let shift = 3 * tier;
+                let n = exponent_of(x) - shift + 1 + p as i32;
                 let d = Decimal::round_significant(x, n);
-                let scaled = Decimal { exp: d.exp - 3 * tier, ..d };
+                let scaled = Decimal { exp: d.exp - shift, ..d };
                 let (int, frac) = scaled.fixed(p);
                 (self.join(&int, &frac, locale), suffix)
             }
@@ -1186,6 +1187,29 @@ mod tests {
         assert_eq!(NumberFormat::parse("($,.1~k").unwrap().alphabet(en), ".\u{2212},$()KMBT");
         assert_eq!(NumberFormat::parse(".0%").unwrap().alphabet(Locale::of(Some("fr"))), ",\u{2212}\u{a0}%");
         assert_eq!(NumberFormat::fixed(2).format(-0.004, en), "0.00");
+    }
+
+    #[test]
+    fn fractional_si_ticks_keep_distinct_values() {
+        let en = Locale::of(None);
+        let si = NumberFormat::parse("s").unwrap();
+        let milli = si.for_ticks(0.001, 0.005);
+        assert_eq!(milli.format(0.001, en), "1m", "milli tick");
+        assert_eq!(milli.format(-0.004, en), "\u{2212}4m");
+        assert_eq!(milli.format(0.0, en), "0m");
+        let micro = si.for_ticks(0.0000005, 0.000002);
+        assert_eq!(micro.format(0.0000015, en), "1.5µ");
+    }
+
+    #[test]
+    fn thousands_ticks_round_at_the_displayed_decimal() {
+        let en = Locale::of(None);
+        for (spec, suffix) in [(".1s", "k"), (".1k", "K")] {
+            let ticks = NumberFormat::parse(spec).unwrap().for_ticks(50.0, 10_000.0);
+            assert_eq!(ticks.format(1250.0, en), format!("1.3{suffix}"), "thousands tick");
+            assert_eq!(ticks.format(-1250.0, en), format!("\u{2212}1.3{suffix}"));
+            assert_eq!(ticks.format(9950.0, en), format!("10.0{suffix}"));
+        }
     }
 
     #[test]

@@ -30,6 +30,7 @@ Charts and tables print numbers and dates with format strings: an encoding's `fo
 | none | like `g`, with `~` | `1234.5` |
 
 - **`k` is ours.** d3's `s` writes billions as `G`, which reads wrong in business. `k` uses the language's short scale instead (CLDR's compact-short), so `$.2~k` prints `$1.2B`. Past trillions it stays in trillions: `2500T`.
+- **Axis ticks.** With `s` or `k`, every tick shares the prefix chosen for the largest magnitude. On these ticks, precision counts decimal places in the shared unit, not significant digits. A step of `0.001` on an `s` axis ending at `0.005` gives `0m`, `1m`, …, `5m`. On a thousands axis, `1250` at `.1k` reads `1.3K`.
 - **Rounding.** A value rounds to the nearest digit it keeps, a tie away from zero. Rounding uses the value's exact binary value, so `1.005` at `.2f` is `1.00`, since `1.005` is stored as 1.00499999…. This matches JavaScript's `toFixed`, so the text matches d3's. A carry can move to the next prefix: `999950` at `.3s` is `1.00M`.
 - **Signs.** The minus sign is U+2212 (−), as d3 sets it. Where the label's font has no U+2212, the engine sets a hyphen-minus (-). A negative value that rounds to zero prints no sign unless the format starts with `+`. `NaN` prints `NaN`, and infinity `∞`.
 - **No format.** A number with no `format` prints with no type: `0.1 + 0.2` prints `0.3`, `24` prints `24`, and `1e21` prints `1e+21`.
