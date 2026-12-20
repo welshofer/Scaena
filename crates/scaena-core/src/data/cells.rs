@@ -130,13 +130,14 @@ fn numbers(column: &[&str], locale: &Locale) -> Option<(Option<String>, Vec<Stri
         return None;
     }
     let (parens, group) = (seen.iter().any(|s| s.parens), seen.iter().any(|s| s.group));
+    let plus = column.iter().any(|c| c.starts_with('+'));
     let places = seen.iter().map(|s| s.places).max().unwrap_or(0);
     let trim = seen.iter().any(|s| s.places != places);
     let writes = |format: &NumberFormat| {
         (column.iter().zip(&shown)).all(|(c, s)| s.as_ref().is_none_or(|s| alike(&format.format(s.value, locale), c)))
     };
     let plain = (shown.iter()).map(|s| s.as_ref().map_or(String::new(), |s| s.plain.clone())).collect();
-    if !(parens || group || first.currency || first.percent) && writes(&NumberFormat::plain()) {
+    if !(plus || parens || group || first.currency || first.percent) && writes(&NumberFormat::plain()) {
         return Some((None, plain));
     }
     let kind = match (first.percent, places) {
@@ -146,7 +147,13 @@ fn numbers(column: &[&str], locale: &Locale) -> Option<(Option<String>, Vec<Stri
     };
     let format = format!(
         "{}{}{}{}{}{kind}",
-        if parens { "(" } else { "" },
+        if parens {
+            "("
+        } else if plus {
+            "+"
+        } else {
+            ""
+        },
         if first.currency { "$" } else { "" },
         if group { "," } else { "" },
         if kind == "d" { String::new() } else { format!(".{places}") },
@@ -175,12 +182,12 @@ fn shown(cell: &str, locale: &Locale) -> Option<Shown> {
     if parens {
         s = s[1..s.len() - 1].trim();
     }
-    let minus = s.strip_prefix(['-', MINUS]);
-    if parens && minus.is_some() {
+    let unsigned = s.strip_prefix(['+', '-', MINUS]);
+    if parens && unsigned.is_some() {
         return None;
     }
-    let negative = parens || minus.is_some();
-    s = minus.unwrap_or(s);
+    let negative = parens || s.starts_with(['-', MINUS]);
+    s = unsigned.unwrap_or(s);
     let (pre, post) = (spaced(locale.currency.0), spaced(locale.currency.1));
     let mut currency = false;
     if let Some(rest) = Some(pre.trim()).filter(|p| !p.is_empty()).and_then(|p| s.strip_prefix(p)) {
@@ -277,6 +284,20 @@ mod tests {
         assert_eq!(printed, "$1,234.50");
         assert_eq!(NumberFormat::parse(".1~%").unwrap().format(0.08, en()), "8%");
         assert_eq!(NumberFormat::parse("(d").unwrap().format(-40.0, en()), "(40)");
+    }
+
+    #[test]
+    fn signed_change_columns_keep_their_signs_and_values() {
+        let text = "Item\tChange\tAmount\tMixed\tCode\nA\t+12.5%\t+$1,200.00\t+1\t+007\n\
+                    B\t-8.0%\t-$9.50\t2\t+008\nC\t+0.0%\t\t\t\n";
+        let cells = read(text, en()).unwrap();
+        assert_eq!(cells.schema["Change"], "number", "signed percent");
+        assert_eq!(cells.schema["Amount"], "number");
+        assert_eq!(cells.formats[1].as_deref(), Some("+.1%"));
+        assert_eq!(cells.formats[2].as_deref(), Some("+$,.2f"));
+        assert_eq!(cells.schema["Mixed"], "string");
+        assert_eq!(cells.schema["Code"], "string");
+        assert_eq!(cells.csv, "Item,Change,Amount,Mixed,Code\nA,0.125,1200,+1,+007\nB,-0.08,-9.5,2,+008\nC,0,,,\n");
     }
 
     /// Numbers that no format needs to write as they were stay unformatted; a column whose
