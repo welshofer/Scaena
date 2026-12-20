@@ -728,6 +728,57 @@ mod tests {
         assert!(core.unwrap_err().to_string().contains("made by the operations"));
     }
 
+    #[test]
+    fn walk_and_focus_read_the_lines_the_overrides_show() {
+        let b = crate::open(std::path::Path::new("../../docs/examples/code.deck.json")).unwrap();
+        let ops = json!([
+            { "op": "add", "path": "/overrides", "value": {
+                "snippet": { "text": "one\r\ntwo\nthree", "code": { "numbers": true, "start": 41 } }
+            } },
+            { "op": "focus", "node": "snippet", "state": "rank", "lines": "42" },
+        ]);
+        let (_, write) = patching(&b, &ops, None).unwrap();
+        let mut b = Bundle { deck: write.unwrap().deck, ..b };
+        let before = scaena_core::resolve_states(&b.deck).unwrap();
+        assert_eq!(before[0].nodes["snippet"]["code"]["focus"], json!([2]));
+
+        let walk = json!([{ "op": "walk", "node": "snippet", "state": "rank", "steps": ["41–43", "42–43"] }]);
+        let (_, write) = patching(&b, &walk, None).unwrap();
+        let deck = write.unwrap().deck;
+        let after = scaena_core::resolve_states(&deck).unwrap();
+        assert!(after[0].nodes["snippet"]["code"].get("focus").is_none(), "the whole block");
+        assert_eq!(after[1].nodes["snippet"]["code"]["focus"], json!([[2, 3]]));
+        assert_eq!(after[2].nodes, before[1].nodes, "the later step as it was");
+        assert_eq!(deck.overrides, b.deck.overrides);
+
+        let past = json!([{ "op": "focus", "node": "snippet", "state": "rank", "lines": "44" }]);
+        assert_eq!(patching(&b, &past, None).unwrap_err().message, "The code has no line 44: its lines are 41 to 43");
+        b.deck.overrides["snippet"]["code"]["focus"] = json!([1]);
+        assert!(patching(&b, &walk, None).unwrap_err().message.contains("in every state"));
+        b.deck.overrides["snippet"]["code"] = Value::Null;
+        assert!(patching(&b, &walk, None).unwrap_err().message.contains("is no code"));
+    }
+
+    #[test]
+    fn walk_and_focus_keep_a_states_code_reset_under_an_override() {
+        let mut b = crate::open(std::path::Path::new("../../docs/examples/code.deck.json")).unwrap();
+        b.deck.nodes["snippet"].props["code"] = json!({ "language": "rust", "start": 10, "card": false });
+        b.deck.states[0].props["snippet"].insert("code".into(), Value::Null);
+        b.deck.overrides.entry("snippet".into()).or_default().insert("code".into(), json!({ "language": "go" }));
+        let before = scaena_core::resolve_states(&b.deck).unwrap();
+        for op in [
+            json!({ "op": "focus", "node": "snippet", "state": "rank", "lines": "2" }),
+            json!({ "op": "walk", "node": "snippet", "state": "rank", "steps": ["2", "3"] }),
+        ] {
+            let (_, write) = patching(&b, &json!([op]), None).unwrap();
+            let deck = write.unwrap().deck;
+            let after = scaena_core::resolve_states(&deck).unwrap();
+            let shown = with_overrides(&deck, &after[0]);
+            assert_eq!(shown.nodes["snippet"]["code"], json!({ "language": "go", "focus": [2] }));
+            assert_eq!(after.last().unwrap().nodes, before[1].nodes, "the next state still resets code");
+        }
+    }
+
     /// A `brief` op is said by the fields of the brief it set (agent dogfood 7: its summary was
     /// `{}`, and nothing said it took).
     #[test]

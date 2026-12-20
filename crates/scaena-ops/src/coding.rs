@@ -169,18 +169,15 @@ fn changed_runs(text: &str, tidied: &str) -> Vec<(usize, usize, String)> {
 /// Refused for a node that is no code there, or whose focus the deck's `overrides` set in every
 /// state.
 pub fn focusing(deck: &Deck, state: &str, node: &str, focus: &[(u64, u64)]) -> Result<Vec<Value>, OpsError> {
-    let (i, lines) = code_in(deck, state, node)?;
+    let (i, _, lines) = code_in(deck, state, node)?;
     let value = focused(focus, lines);
-    let mut walked = deck.clone();
-    put_focus(&mut walked.states[i], node, value.clone());
-    let mut ops = vec![json!({ "op": "set_prop", "state": state, "node": node, "prop": "code/focus", "value": value })];
-    ops.extend(kept(deck, &mut walked, node, state)?);
-    // A focus it shows already is nothing to do.
     let before = scaena_core::resolve_states(deck).map_err(|e| OpsError::new(e.to_string()))?;
-    let after = scaena_core::resolve_states(&walked).map_err(|e| OpsError::new(e.to_string()))?;
-    if focus_of(&before[i], node) == focus_of(&after[i], node) && ops.len() == 1 {
+    if focus_of(&before[i], node) == value.as_array().map(|_| &value) {
         return Ok(Vec::new());
     }
+    let mut walked = deck.clone();
+    let mut ops = vec![put_focus(&mut walked.states[i], node, value)];
+    ops.extend(kept(deck, &mut walked, node, state)?);
     Ok(ops)
 }
 
@@ -191,7 +188,7 @@ pub fn focusing(deck: &Deck, state: &str, node: &str, focus: &[(u64, u64)]) -> R
 /// theme's `slow`, as the editors' code steps do; the states after them are as they were. Refused
 /// as [`focusing`] is, and for no steps.
 pub fn walking(deck: &Deck, state: &str, node: &str, steps: &[Vec<(u64, u64)>]) -> Result<Vec<Value>, OpsError> {
-    let (i, lines) = code_in(deck, state, node)?;
+    let (i, _, lines) = code_in(deck, state, node)?;
     let Some((first, rest)) = steps.split_first() else {
         return Err(OpsError::new("a walkthrough takes a step for each set of lines: name at least one"));
     };
@@ -200,8 +197,7 @@ pub fn walking(deck: &Deck, state: &str, node: &str, steps: &[Vec<(u64, u64)>]) 
     let value = focused(first, lines);
     let before = scaena_core::resolve_states(deck).map_err(|e| OpsError::new(e.to_string()))?;
     if focus_of(&before[i], node) != value.as_array().map(|_| &value) {
-        put_focus(&mut walked.states[i], node, value.clone());
-        ops.push(json!({ "op": "set_prop", "state": state, "node": node, "prop": "code/focus", "value": value }));
+        ops.push(put_focus(&mut walked.states[i], node, value));
     }
     let slide = deck.states[i].slide.clone().unwrap_or_else(|| state.to_string());
     let beat = (deck.spine.iter().flat_map(|s| &s.sections).flat_map(|s| &s.beats))
@@ -241,29 +237,30 @@ pub fn walking(deck: &Deck, state: &str, node: &str, steps: &[Vec<(u64, u64)>]) 
 /// and how many lines it has there: what its lines in focus are said and read in
 /// (`scaena_core::code::focus`). Refused as [`focusing`] is.
 pub fn numbered(deck: &Deck, state: &str, node: &str) -> Result<(u64, u64), OpsError> {
-    let (i, lines) = code_in(deck, state, node)?;
-    let snaps = scaena_core::resolve_states(deck).map_err(|e| OpsError::new(e.to_string()))?;
-    let start = snaps[i].nodes.get(node).and_then(|p| p.get("code")?.get("start")?.as_u64()).unwrap_or(1);
-    Ok((start.max(1), lines))
+    let (_, start, lines) = code_in(deck, state, node)?;
+    Ok((start, lines))
 }
 
-/// Where `state` is among `deck`'s states, and how many lines code text `node` has there: an error
-/// where it is not on screen there, is no code there, or the overrides set its lines in focus.
-fn code_in(deck: &Deck, state: &str, node: &str) -> Result<(usize, u64), OpsError> {
+/// The state's index, the first line's number and the line count as the inspector sees them,
+/// with the deck's overrides applied. A focus the overrides set cannot be changed in one state.
+fn code_in(deck: &Deck, state: &str, node: &str) -> Result<(usize, u64, u64), OpsError> {
     text_node(deck, node)?;
-    let i = (deck.states.iter().position(|s| s.id == state))
-        .ok_or_else(|| OpsError::new(format!("unknown state `{state}`")))?;
-    let snaps = scaena_core::resolve_states(deck).map_err(|e| OpsError::new(e.to_string()))?;
+    let i = deck.state_index(state).ok_or_else(|| OpsError::new(format!("unknown state `{state}`")))?;
+    let mut snaps = scaena_core::resolve_states(deck).map_err(|e| OpsError::new(e.to_string()))?;
     let props =
-        snaps[i].nodes.get(node).ok_or_else(|| OpsError::new(format!("`{node}` is not on screen in `{state}`")))?;
-    if !props.get("code").is_some_and(Value::is_object) {
+        snaps[i].nodes.get_mut(node).ok_or_else(|| OpsError::new(format!("`{node}` is not on screen in `{state}`")))?;
+    if let Some(over) = deck.overrides.get(node) {
+        if over.get("code").and_then(|c| c.get("focus")).is_some() {
+            return Err(OpsError::new(format!("the deck's overrides set `{node}`'s lines in focus in every state")));
+        }
+        scaena_core::tracking::merge_props(props, over);
+    }
+    let Some(code) = props.get("code").and_then(Value::as_object) else {
         return Err(OpsError::new(format!("`{node}` is no code in `{state}`: make it code first")));
-    }
-    if deck.overrides.get(node).and_then(|o| o.get("code")).and_then(|c| c.get("focus")).is_some() {
-        return Err(OpsError::new(format!("the deck's overrides set `{node}`'s lines in focus in every state")));
-    }
+    };
+    let start = code.get("start").and_then(Value::as_u64).unwrap_or(1).max(1);
     let lines = scaena_core::lists::paragraphs(&written(props).unwrap_or_default()).len() as u64;
-    Ok((i, lines))
+    Ok((i, start, lines))
 }
 
 /// `spans` as `code.focus` writes them, held to the text's `lines`: `null`, every line shown,
@@ -277,13 +274,21 @@ fn focused(spans: &[(u64, u64)], lines: u64) -> Value {
     }
 }
 
-/// `state` given `value` for `node`'s `code.focus` in its own props, as `set_prop` writes it.
-fn put_focus(state: &mut scaena_core::document::State, node: &str, value: Value) {
+/// Give `state` its focus and return the op that makes the same change.
+fn put_focus(state: &mut scaena_core::document::State, node: &str, value: Value) -> Value {
     let props = state.props.entry(node.to_string()).or_default();
+    // An override can supply code where the state resets it. Keep the reset on every other
+    // key, or changing focus would bring back the inherited gutter, card and language.
+    if props.get("code").is_some_and(Value::is_null) {
+        let code = json!({ "language": null, "numbers": null, "start": null, "card": null, "focus": value });
+        props.insert("code".into(), code.clone());
+        return json!({ "op": "set_prop", "state": state.id, "node": node, "prop": "code", "value": code });
+    }
     match props.get_mut("code") {
-        Some(Value::Object(code)) => drop(code.insert("focus".into(), value)),
+        Some(Value::Object(code)) => drop(code.insert("focus".into(), value.clone())),
         _ => drop(props.insert("code".into(), json!({ "focus": value }))),
     }
+    json!({ "op": "set_prop", "state": state.id, "node": node, "prop": "code/focus", "value": value })
 }
 
 /// `node`'s lines in focus as `snap` shows them.
@@ -302,16 +307,19 @@ fn kept(deck: &Deck, walked: &mut Deck, node: &str, changed: &str) -> Result<Vec
         let after = resolve(walked)?;
         let differs = before.iter().find_map(|was| {
             let now = after.iter().find(|s| s.state_id == was.state_id)?;
-            let shows = was.state_id != changed && was.nodes.contains_key(node);
-            (shows && focus_of(was, node) != focus_of(now, node)).then_some(was)
+            let code = was.nodes.get(node)?.get("code");
+            (was.state_id != changed && code != now.nodes.get(node)?.get("code")).then_some(was)
         });
         let Some(was) = differs else { break };
-        let value = focus_of(was, node).cloned().unwrap_or(Value::Null);
         let j = walked.states.iter().position(|s| s.id == was.state_id).expect("a state of the deck");
-        put_focus(&mut walked.states[j], node, value.clone());
-        ops.push(
-            json!({ "op": "set_prop", "state": was.state_id, "node": node, "prop": "code/focus", "value": value }),
-        );
+        if was.nodes[node].contains_key("code") {
+            let value = focus_of(was, node).cloned().unwrap_or(Value::Null);
+            ops.push(put_focus(&mut walked.states[j], node, value));
+        } else {
+            // Code supplied only by overrides: restore absence, not an empty code object.
+            walked.states[j].props.entry(node.to_string()).or_default().insert("code".into(), Value::Null);
+            ops.push(json!({ "op": "set_prop", "state": was.state_id, "node": node, "prop": "code", "value": null }));
+        }
     }
     Ok(ops)
 }
