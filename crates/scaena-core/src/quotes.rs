@@ -357,6 +357,16 @@ fn rewritten<'a>(text: &str, spans: impl IntoIterator<Item = (usize, usize, &'a 
     out
 }
 
+/// Whether a digit before `mark` continues into `rest`. A nonbreaking space can
+/// also introduce a unit, so count it only before a group of three digits.
+fn continues_number(mark: char, rest: &str) -> bool {
+    match mark {
+        '.' | ',' => rest.as_bytes().first().is_some_and(u8::is_ascii_digit),
+        '\u{a0}' | '\u{202f}' => rest.bytes().take(4).take_while(u8::is_ascii_digit).count() == 3,
+        _ => false,
+    }
+}
+
 /// Where `was` stands as a word in `text`, by byte, each after the last. A word is not inside
 /// another, nor a number inside a longer one (`4.2` in `14.25`); a unit may follow a number
 /// (`$4.2M`).
@@ -371,16 +381,22 @@ pub fn places(text: &str, was: &str) -> Vec<usize> {
         if at < rest {
             continue;
         }
-        let before = text[..at].chars().next_back();
+        let mut before = text[..at].chars().rev();
         let mut after = text[at + was.len()..].chars();
         let next = after.next();
-        let joined_before = before.is_some_and(word) && was.chars().next().is_some_and(word);
+        let joined_before = match before.next() {
+            Some(c) if continues_number(c, &text[at..]) => before.next().is_some_and(|c| c.is_ascii_digit()),
+            Some(c) => word(c) && was.chars().next().is_some_and(word),
+            None => false,
+        };
         // A figure that ends in a digit may take a unit after it (`$4.2M`, `12%`), not more digits.
         let last = was.chars().next_back();
         let joined_after = match next {
             Some(c) if c.is_numeric() => last.is_some_and(word),
             Some(c) if c.is_alphabetic() => last.is_some_and(char::is_alphabetic),
-            Some('.' | ',') => after.next().is_some_and(|c| c.is_ascii_digit()),
+            Some(c) if matches!(c, '.' | ',') || last.is_some_and(|c| c.is_ascii_digit()) => {
+                continues_number(c, after.as_str())
+            }
             _ => false,
         };
         if joined_before || joined_after {
@@ -395,6 +411,18 @@ pub fn places(text: &str, was: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::replaced;
+
+    #[test]
+    fn a_fraction_or_group_of_digits_is_not_a_separate_figure() {
+        let sentence = "1.25, 1,25 and 25%. Then 25M.";
+        assert_eq!(replaced(sentence, "25", "30").as_deref(), Some("1.25, 1,25 and 30%. Then 30M."), "fraction");
+        for gap in [",", ".", "\u{a0}", "\u{202f}"] {
+            let grouped = format!("12{gap}345");
+            assert_eq!(replaced(&grouped, "345", "7"), None);
+            assert_eq!(replaced(&grouped, "12", "7"), None);
+        }
+        assert_eq!(replaced("12 345 or 12\u{a0}days", "12", "8").as_deref(), Some("8 345 or 8\u{a0}days"));
+    }
 
     #[test]
     fn a_figure_is_replaced_as_a_word() {
