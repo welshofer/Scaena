@@ -366,11 +366,14 @@ fn csv_rows(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
 }
 
 /// RFC 4180's records, their fields split at `sep`: a field holding `sep`, a line break, or
-/// a quote is quoted, with `""` for a quote. A blank line is no record.
+/// a quote is quoted, with `""` for a quote. A blank line is no record; in a one-column
+/// file a quoted empty field is a row of its own.
 fn delimited(text: &str, sep: char) -> Result<Vec<Vec<String>>, String> {
     let mut records: Vec<Vec<String>> = Vec::new();
     let (mut record, mut field) = (Vec::new(), String::new());
-    let (mut quoted, mut chars) = (false, text.trim_start_matches('\u{FEFF}').chars().peekable());
+    let (mut quoted, mut explicit) = (false, false);
+    // The last row follows the same rule whether or not the file ends with a break.
+    let mut chars = text.trim_start_matches('\u{FEFF}').chars().chain(['\n']).peekable();
     while let Some(c) = chars.next() {
         match (quoted, c) {
             (true, '"') if chars.peek() == Some(&'"') => {
@@ -379,12 +382,19 @@ fn delimited(text: &str, sep: char) -> Result<Vec<Vec<String>>, String> {
             }
             (true, '"') => quoted = false,
             (true, c) => field.push(c),
-            (false, '"') if field.is_empty() => quoted = true,
+            (false, '"') if field.is_empty() => {
+                quoted = true;
+                explicit = true;
+            }
             (false, c) if c == sep => record.push(std::mem::take(&mut field)),
             (false, '\r') if chars.peek() == Some(&'\n') => {}
             (false, '\n' | '\r') => {
-                record.push(std::mem::take(&mut field));
-                records.push(std::mem::take(&mut record));
+                let single = explicit && records.first().is_some_and(|header| header.len() == 1);
+                if single || !record.is_empty() || !field.is_empty() {
+                    record.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut record));
+                }
+                explicit = false;
             }
             (false, c) => field.push(c),
         }
@@ -392,11 +402,6 @@ fn delimited(text: &str, sep: char) -> Result<Vec<Vec<String>>, String> {
     if quoted {
         return Err("unterminated quoted field".into());
     }
-    if !field.is_empty() || !record.is_empty() {
-        record.push(field);
-        records.push(record);
-    }
-    records.retain(|r| !(r.len() == 1 && r[0].is_empty()));
     Ok(records)
 }
 
