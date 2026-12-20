@@ -31,12 +31,33 @@ const BLOCKS: [&str; 22] = [
     "caption",
 ];
 
+/// The byte after the tag, not after a `>` inside an attribute's quoted value.
+fn tag_end(html: &str, start: usize) -> Option<usize> {
+    let mut quote = None;
+    let mut value = false;
+    for (offset, b) in html.as_bytes()[start + 1..].iter().copied().enumerate() {
+        if let Some(end) = quote {
+            if b == end {
+                quote = None;
+            }
+        } else if b == b'>' {
+            return Some(start + offset + 2);
+        } else if !b.is_ascii_whitespace() {
+            if value && matches!(b, b'\'' | b'"') {
+                quote = Some(b);
+            }
+            value = b == b'=';
+        }
+    }
+    None
+}
+
 /// `html` as text.
 pub fn read(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let title = lower
         .find("<title")
-        .and_then(|at| lower[at..].find('>').map(|end| at + end + 1))
+        .and_then(|at| tag_end(html, at))
         .and_then(|start| lower[start..].find("</title").map(|end| entities(html[start..start + end].trim())))
         .filter(|t| !t.is_empty());
     let body_at = lower.find("<body").unwrap_or(0);
@@ -46,13 +67,23 @@ pub fn read(html: &str) -> String {
     let s = html.as_bytes();
     while i < s.len() {
         if s[i] == b'<' {
+            if !s.get(i + 1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?')) {
+                if skip.is_empty() {
+                    out.push('<');
+                }
+                i += 1;
+                continue;
+            }
             if html[i..].starts_with("<!--") {
                 i = html[i..].find("-->").map_or(s.len(), |e| i + e + 3);
                 continue;
             }
             // A tag never closed ends the page: what follows its `<` is no text, and its last
             // byte may sit inside a letter (lift-up 20261110 STAB-2).
-            let Some(end) = html[i..].find('>').map(|e| i + e + 1) else { break };
+            // Keep the original scan throughout skipped content. A script's assignment
+            // isn't an attribute, even after a string that looks like a nested element.
+            let end = if skip.is_empty() { tag_end(html, i) } else { html[i..].find('>').map(|e| i + e + 1) };
+            let Some(end) = end else { break };
             let tag = &lower[i + 1..end - 1];
             let closing = tag.starts_with('/');
             let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
@@ -186,6 +217,18 @@ mod tests {
         assert_eq!(read("<body><p>Before</p><a title=é"), "Before");
         assert_eq!(read("<body>Words <b"), "Words");
         assert_eq!(read("<body>Café <i data-x=\"ü"), "Café");
+    }
+
+    #[test]
+    fn comparisons_are_words_and_quoted_brackets_are_not_tag_ends() {
+        let page = r#"<title data-x='a > b'>Café</title><body><p title="x > y">2 < 5 and 8 > 3</p></body>"#;
+        assert_eq!(read(page), "# Café\n\n2 < 5 and 8 > 3");
+        assert_eq!(read("<body>Rate <2% &amp; coût < 5 €"), "Rate <2% & coût < 5 €");
+        assert_eq!(read("<body><nav>2 < 5</nav><p>Kept</p>"), "Kept");
+        let script = r#"<script>if(a<b)x.innerHTML="<br>";</script><p>Two</p>"#;
+        assert_eq!(read(script), "Two");
+        let nested = r#"<script>$('<form>');if(a<b)x.innerHTML="<br>";</script><p>Two</p>"#;
+        assert_eq!(read(nested), "Two");
     }
 
     #[test]
