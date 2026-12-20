@@ -248,6 +248,7 @@ fn cell(
         }
         (ColumnType::Boolean, Value::Bool(b)) => Datum::Bool(b),
         (ColumnType::Boolean, Value::String(s)) => match s.trim() {
+            "" => Datum::Null,
             "true" => Datum::Bool(true),
             "false" => Datum::Bool(false),
             other => return Err(bad(&format!("`{other}` is not true or false"))),
@@ -507,6 +508,12 @@ mod tests {
         let names: Vec<&str> = t.types.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["string", "number", "boolean", "date", "string", "string"]);
         assert_eq!(t.rows, 3);
+        let d = deck(r#"{"q":{"source":"data/q.csv","schema":{"live":"boolean"}}}"#);
+        let loaded = load(&d, &files("data/q.csv", csv), "q").unwrap();
+        assert_eq!(loaded.rows[0][2], Datum::Bool(true));
+        assert_eq!(loaded.rows[1][2], Datum::Bool(false));
+        assert_eq!(loaded.rows[2][2], Datum::Null);
+        assert_eq!(loaded.rows[2][5], Datum::Text(String::new()));
         let json = r#"[{"k": "a", "v": 2, "on": true}, {"k": "b", "v": null, "on": false}]"#;
         let t = infer("data/q.json", json.as_bytes()).unwrap();
         let names: Vec<&str> = t.types.iter().map(|t| t.name()).collect();
