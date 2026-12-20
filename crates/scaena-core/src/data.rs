@@ -244,7 +244,11 @@ fn cell(
         (ColumnType::Number, Value::Number(n)) => Datum::Number(n.as_f64().ok_or_else(|| bad("not a number"))?),
         (ColumnType::Number | ColumnType::Date, Value::String(s)) if s.trim().is_empty() => Datum::Null,
         (ColumnType::Number, Value::String(s)) => {
-            Datum::Number(s.trim().parse().map_err(|_| bad(&format!("`{s}` is not a number")))?)
+            let n = s.trim().parse::<f64>().map_err(|_| bad(&format!("`{s}` is not a number")))?;
+            if !n.is_finite() {
+                return Err(bad(&format!("`{}` is not a finite number", s.trim())));
+            }
+            Datum::Number(n)
         }
         (ColumnType::Boolean, Value::Bool(b)) => Datum::Bool(b),
         (ColumnType::Boolean, Value::String(s)) => match s.trim() {
@@ -462,6 +466,19 @@ mod tests {
         assert_eq!(t.types, [ColumnType::String, ColumnType::Number, ColumnType::String]);
         assert_eq!(t.rows[0], [Datum::Text("Q1".into()), Datum::Number(1.5), Datum::Text("a, \"b\"".into())]);
         assert_eq!(t.rows[1][1], Datum::Null);
+    }
+
+    #[test]
+    fn a_number_must_be_finite_when_loaded_too() {
+        let d = deck(r#"{"q":{"source":"d.csv","schema":{"v":"number"}}}"#);
+        for bad in ["NaN", "-inf", "1e500"] {
+            let why = load(&d, &files("d.csv", &format!("v\n{bad}\n")), "q").unwrap_err().to_string();
+            assert!(why.contains(&format!("column `v`: `{bad}` is not a finite number")), "{why}");
+        }
+        let inline = deck(r#"{"q":{"source":{"inline":[{"v":"inf"}]},"schema":{"v":"number"}}}"#);
+        assert!(load(&inline, &BTreeMap::new(), "q").is_err());
+        let valid = load(&d, &files("d.csv", "v\n-1e200\n\"\""), "q").unwrap();
+        assert_eq!(valid.rows, [[Datum::Number(-1e200)], [Datum::Null]]);
     }
 
     #[test]
