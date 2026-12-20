@@ -300,9 +300,9 @@ pub fn edit(deck: &Deck, files: &dyn SourceFiles, name: &str, edit: &RowEdit) ->
     };
     if let RowEdit::Rename { column, to } = edit {
         let columns = raw.columns.join(", ");
-        if !raw.columns.contains(column) {
+        let Some(index) = raw.columns.iter().position(|c| c == column) else {
             return Err(format!("`@{name}` has no column `{column}`: its columns are {columns}"));
-        }
+        };
         if to.trim().is_empty() || to.trim() != to {
             return Err(format!("a column's name is words with no space at either end, not `{to}`"));
         }
@@ -317,7 +317,7 @@ pub fn edit(deck: &Deck, files: &dyn SourceFiles, name: &str, edit: &RowEdit) ->
                 let bytes = files.bytes(path).ok_or_else(|| format!("`{path}` was not handed over"))?;
                 let text = std::str::from_utf8(&bytes).map_err(|_| format!("`{path}` is not UTF-8"))?;
                 let renamed = if path.ends_with(".csv") {
-                    csv_renamed(text, column, to)?
+                    csv_renamed(text, index, to)?
                 } else {
                     json_renamed(text, column, to)?
                 };
@@ -719,19 +719,12 @@ fn key_len(text: &str, at: usize) -> usize {
     skip_value(text, at).map_or(0, |end| end - at)
 }
 
-/// The CSV file `text` with its header's `from` named `to`, every other byte as it was: the
+/// The CSV file `text` with its header at `index` named `to`, every other byte as it was: the
 /// field quoted as it was, or where it has to be.
-fn csv_renamed(text: &str, from: &str, to: &str) -> Result<String, String> {
+fn csv_renamed(text: &str, index: usize, to: &str) -> Result<String, String> {
     let (all, _) = records(text);
     let header = all.iter().find(|r| !r.blank).ok_or("no header row")?;
-    let decoded = |range: &Range<usize>| {
-        let field = text[range.clone()].trim_matches(|c| c == ' ' || c == '\t');
-        match field.strip_prefix('"').and_then(|f| f.strip_suffix('"')) {
-            Some(inner) => inner.replace("\"\"", "\""),
-            None => field.to_string(),
-        }
-    };
-    let field = header.fields.iter().find(|f| decoded(f).trim() == from).ok_or(UNREAD)?;
+    let field = header.fields.get(index).ok_or(UNREAD)?;
     let quoted = text[field.clone()].trim_start().starts_with('"');
     Ok(format!("{}{}{}", &text[..field.start], csv_field(to, ColumnType::String, quoted), &text[field.end..]))
 }
@@ -908,6 +901,18 @@ mod tests {
 
     fn add(row: Option<usize>, values: &[(&str, &str)]) -> RowEdit {
         RowEdit::Add { row, values: values.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect() }
+    }
+
+    #[test]
+    fn a_csv_rename_uses_the_exact_heading() {
+        let data = r#"{"q":{"source":"a.csv"}}"#;
+        let text = "\u{FEFF}\" cost \",cost,\"tax, net\"\r\n1,2,3";
+        let rename = |column: &str| {
+            let edit = RowEdit::Rename { column: column.into(), to: "price".into() };
+            edited(data, "a.csv", text, edit).unwrap()
+        };
+        assert_eq!(rename("cost"), "\u{FEFF}\" cost \",price,\"tax, net\"\r\n1,2,3");
+        assert_eq!(rename(" cost "), "\u{FEFF}\"price\",cost,\"tax, net\"\r\n1,2,3");
     }
 
     #[test]
