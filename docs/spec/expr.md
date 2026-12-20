@@ -52,6 +52,8 @@ An expression nests at most 64 deep: each pair of parentheses, `!`, `-`, call, a
 
 Every column an expression names must be in the table at that step, and every operator and function must get the types it takes, or the transform does not run. `validate` reports a column that is not there, or one used as the wrong type, as **E103** at the step, with the columns there are: `` `profit / rev` at 0: no column `profit`; there are `quarter`, `rev`, `when` ``. An expression that does not parse, or names a function that does not exist, is **E106**. Positions count characters from 0.
 
+Both branches of `if` and all arguments of `coalesce` are checked. On each row, `if` evaluates only the branch its test selects, and `coalesce` stops at the first non-null value.
+
 ## Null
 
 A cell with no value is null. Null keeps an expression from inventing a value:

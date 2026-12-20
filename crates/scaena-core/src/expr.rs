@@ -621,8 +621,16 @@ fn eval(e: &Expr, row: &[Datum], names: &[String]) -> Datum {
             Datum::Bool(!matches!(v, Datum::Null) && items.iter().any(|i| eval(i, row, names) == v))
         }
         Expr::Call(name, args, _) => {
-            let mut values = args.iter().map(|a| eval(a, row, names));
-            call(name, &mut values)
+            // Binding checked every argument, including the branches this row won't use.
+            let value = |a: &Expr| eval(a, row, names);
+            match name.as_str() {
+                "if" => {
+                    let branch = if truth(&value(&args[0])) { 1 } else { 2 };
+                    value(&args[branch])
+                }
+                "coalesce" => args.iter().map(value).find(|v| !matches!(v, Datum::Null)).unwrap_or(Datum::Null),
+                _ => call(name, &mut args.iter().map(value)),
+            }
         }
     }
 }
@@ -705,12 +713,6 @@ fn call(name: &str, args: &mut dyn Iterator<Item = Datum>) -> Datum {
         "lower" => text().map_or(Datum::Null, |t| Datum::Text(t.to_lowercase())),
         "upper" => text().map_or(Datum::Null, |t| Datum::Text(t.to_uppercase())),
         "len" => text().map_or(Datum::Null, |t| Datum::Number(t.chars().count() as f64)),
-        "coalesce" => values.into_iter().find(|v| !matches!(v, Datum::Null)).unwrap_or(Datum::Null),
-        "if" => {
-            let mut it = values.into_iter();
-            let (test, yes, no) = (it.next(), it.next(), it.next());
-            if test.as_ref().is_some_and(truth) { yes.unwrap_or(Datum::Null) } else { no.unwrap_or(Datum::Null) }
-        }
         _ => Datum::Null,
     }
 }
@@ -795,6 +797,17 @@ mod tests {
         assert_eq!(eval(&mixed), Datum::Number(120.0 + deep as f64 * (240.0 - 30.0) - 90.0));
         let e = parse(&format!("1{} + 'a'", " + 1".repeat(deep))).unwrap().bind(&[], &[]).unwrap_err();
         assert_eq!(e.message, "`+` cannot take a number and text");
+    }
+
+    #[test]
+    fn conditionals_check_even_the_alternatives_a_row_does_not_use() {
+        let (names, types, _) = table();
+        for src in ["if(true, revenue, missing)", "coalesce(cost, region)"] {
+            assert!(parse(src).unwrap().bind(&names, &types).unwrap_err().data);
+        }
+        assert_eq!(eval("if(null, revenue, cost)"), Datum::Number(90.0));
+        assert_eq!(eval("coalesce(null, false, true)"), Datum::Bool(false));
+        assert_eq!(eval("coalesce(null, null)"), Datum::Null);
     }
 
     #[test]
