@@ -176,7 +176,11 @@ fn rows(doc: &Element, strings: &[String], workbook: &mut usize) -> Result<Vec<V
             next_col = at + 1;
             let v = c.child("v").map(|v| v.text()).unwrap_or_default();
             let text = match c.attr("t") {
-                Some("s") => v.trim().parse::<usize>().ok().and_then(|i| strings.get(i)).cloned().unwrap_or_default(),
+                Some("s") if v.trim().is_empty() => String::new(),
+                Some("s") => v.trim().parse::<usize>().ok().and_then(|i| strings.get(i)).cloned().ok_or_else(|| {
+                    let cell = c.attr("r").map_or_else(|| "a cell".into(), |r| format!("cell {r}"));
+                    SourceError::Unreadable(format!("{cell} refers to a shared string the workbook does not provide"))
+                })?,
                 Some("inlineStr") => c.child("is").map(rich).unwrap_or_default(),
                 Some("b") => match v.trim() {
                     "1" | "true" => "TRUE".into(),
