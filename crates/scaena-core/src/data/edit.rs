@@ -250,14 +250,7 @@ impl<'d> Reader<'d> {
             Some(Err(why)) => return Err(why.clone()),
             None => None,
         };
-        let shown = match &value {
-            Value::String(s) => s.trim().to_string(),
-            other => other.to_string(),
-        };
-        match cell(column, kind, parse, self.locale, value)? {
-            Datum::Number(n) if !n.is_finite() => Err(format!("column `{column}`: `{shown}` is not a finite number")),
-            datum => Ok(datum),
-        }
+        cell(column, kind, parse, self.locale, value)
     }
 }
 
