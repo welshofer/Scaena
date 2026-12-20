@@ -45,7 +45,8 @@ pub fn read(text: &str) -> String {
 /// [`read`]'s text, and how deep the stack of groups kept grew.
 fn walk(text: &str) -> (String, usize) {
     let s = text.as_bytes();
-    let mut out = String::new();
+    // Each RTF \u names a signed UTF-16 unit, not necessarily a whole character.
+    let mut out = Vec::<u16>::new();
     // Per group: whether its words are skipped, and how many characters a \u stands in for.
     let mut stack: Vec<(bool, usize)> = vec![(false, 1)];
     // Groups open past `MAX_DEPTH`, counted.
@@ -57,6 +58,7 @@ fn walk(text: &str) -> (String, usize) {
         let (skipping, uc) = *stack.last().expect("the document's group");
         match s[i] {
             b'{' => {
+                skip_after_unicode = 0;
                 if stack.len() > MAX_DEPTH {
                     deeper += 1;
                 } else {
@@ -66,6 +68,7 @@ fn walk(text: &str) -> (String, usize) {
                 i += 1;
             }
             b'}' => {
+                skip_after_unicode = 0;
                 if deeper > 0 {
                     deeper -= 1;
                 } else if stack.len() > 1 {
@@ -83,22 +86,26 @@ fn walk(text: &str) -> (String, usize) {
                     if skip_after_unicode > 0 {
                         skip_after_unicode -= 1;
                     } else if let (false, Ok(b)) = (skipping, u8::from_str_radix(hex, 16)) {
-                        out.push(cp1252(b));
+                        out.push(cp1252(b) as u16);
                     }
                     continue;
                 }
                 if !c.is_ascii_alphabetic() {
                     // A control symbol: an escaped brace or backslash, a nonbreaking space, a skip.
                     i += 1;
+                    if skip_after_unicode > 0 {
+                        skip_after_unicode -= 1;
+                        continue;
+                    }
                     match c {
                         b'*' => {
                             if let Some(top) = stack.last_mut() {
                                 top.0 = true;
                             }
                         }
-                        b'{' | b'}' | b'\\' if !skipping => out.push(c as char),
-                        b'~' if !skipping => out.push('\u{a0}'),
-                        b'\n' | b'\r' if !skipping => out.push('\n'),
+                        b'{' | b'}' | b'\\' if !skipping => out.push(u16::from(c)),
+                        b'~' if !skipping => out.push(0xa0),
+                        b'\n' | b'\r' if !skipping => out.push(u16::from(b'\n')),
                         _ => {}
                     }
                     continue;
@@ -119,6 +126,10 @@ fn walk(text: &str) -> (String, usize) {
                 if i < s.len() && s[i] == b' ' {
                     i += 1;
                 }
+                if skip_after_unicode > 0 {
+                    skip_after_unicode -= 1;
+                    continue;
+                }
                 if SKIPPED.contains(&word) {
                     if let Some(top) = stack.last_mut() {
                         top.0 = true;
@@ -129,15 +140,15 @@ fn walk(text: &str) -> (String, usize) {
                     continue;
                 }
                 match word {
-                    "par" | "line" | "row" | "sect" | "page" => out.push('\n'),
-                    "tab" | "cell" => out.push('\t'),
-                    "emdash" => out.push('\u{2014}'),
-                    "endash" => out.push('\u{2013}'),
-                    "lquote" => out.push('\u{2018}'),
-                    "rquote" => out.push('\u{2019}'),
-                    "ldblquote" => out.push('\u{201c}'),
-                    "rdblquote" => out.push('\u{201d}'),
-                    "bullet" => out.push('\u{2022}'),
+                    "par" | "line" | "row" | "sect" | "page" => out.push(u16::from(b'\n')),
+                    "tab" | "cell" => out.push(u16::from(b'\t')),
+                    "emdash" => out.push(0x2014),
+                    "endash" => out.push(0x2013),
+                    "lquote" => out.push(0x2018),
+                    "rquote" => out.push(0x2019),
+                    "ldblquote" => out.push(0x201c),
+                    "rdblquote" => out.push(0x201d),
+                    "bullet" => out.push(0x2022),
                     "uc" => {
                         if let Some(top) = stack.last_mut() {
                             top.1 = param.unwrap_or(1).max(0) as usize;
@@ -146,8 +157,10 @@ fn walk(text: &str) -> (String, usize) {
                     "u" => {
                         let code = param.unwrap_or(0);
                         let code = if code < 0 { code + 65536 } else { code } as u32;
-                        if let Some(ch) = char::from_u32(code) {
-                            out.push(ch);
+                        if let Ok(unit) = u16::try_from(code) {
+                            out.push(unit);
+                        } else if let Some(ch) = char::from_u32(code) {
+                            out.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
                         }
                         skip_after_unicode = uc;
                     }
@@ -162,11 +175,12 @@ fn walk(text: &str) -> (String, usize) {
                 if skip_after_unicode > 0 {
                     skip_after_unicode -= 1;
                 } else if let (false, Some(c)) = (skipping, c) {
-                    out.push(c);
+                    out.extend_from_slice(c.encode_utf16(&mut [0; 2]));
                 }
             }
         }
     }
+    let out = String::from_utf16_lossy(&out);
     let lines: Vec<&str> = out.lines().map(str::trim_end).collect();
     (lines.join("\n").trim().to_string(), deepest)
 }
@@ -185,6 +199,15 @@ mod tests {
         assert!(deepest <= MAX_DEPTH + 1, "{deepest}");
         let shallow = r"{\rtf1 {{{One}}} two}";
         assert_eq!(read(shallow), "One two");
+    }
+
+    #[test]
+    fn unicode_controls_keep_pairs_and_skip_only_their_fallback() {
+        let words = |s: &str| crate::read("notes.rtf", s.as_bytes()).unwrap().text;
+        assert_eq!(words(r"{\rtf1 \u-10176?\u-9216? 42}"), "\u{20000} 42");
+        assert_eq!(words(r"{\rtf1 \u-10176?x\u-9216?}"), "\u{fffd}x\u{fffd}");
+        assert_eq!(words(r"{\rtf1 \uc2\u945\~\'3fZ\u8212\emdash\{Y}"), "αZ—Y");
+        assert_eq!(words(r"{\rtf1 {\uc2\u945?}X{\uc0\u946}Y}"), "αXβY");
     }
 
     #[test]
