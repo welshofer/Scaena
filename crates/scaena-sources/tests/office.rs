@@ -137,7 +137,13 @@ fn a_deck_reads_its_slides_notes_charts_and_sections() {
 </p:spTree></p:cSld></p:sld>"#
         )
     };
-    let one = slide("Shipping's carbon bill", "3% of global CO2", "");
+    let table = r#"<p:grpSp><p:graphicFrame><a:graphic><a:graphicData><a:tbl>
+  <a:tr><a:tc><a:txBody><a:p><a:r><a:t>Port</a:t></a:r></a:p></a:txBody></a:tc>
+        <a:tc/><a:tc><a:txBody><a:p><a:r><a:t>Share</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+  <a:tr><a:tc><a:txBody><a:p><a:r><a:t>New</a:t></a:r></a:p><a:p><a:r><a:t>York</a:t></a:r></a:p></a:txBody></a:tc>
+        <a:tc/><a:tc><a:txBody><a:p><a:r><a:t>17%</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:grpSp>"#;
+    let one = slide("Shipping's carbon bill", "3% of global CO2", table);
     let frame = r#"<p:graphicFrame><a:graphic><a:graphicData><c:chart r:id="rId9"/></a:graphicData></a:graphic></p:graphicFrame>"#;
     let two = slide("Revenue tripled", "Four ports live", frame);
     let two_rels = r#"<Relationships xmlns="p">
@@ -169,8 +175,9 @@ fn a_deck_reads_its_slides_notes_charts_and_sections() {
     assert_eq!(s.kind, Kind::Slides);
     assert_eq!(
         s.text,
-        "# Tidewater Q3\n\n## Slide 1: Shipping's carbon bill\n3% of global CO2\n\n# Section: Proof\n\n## Slide 2: Revenue tripled\nFour ports live\nChart \"Revenue ($M)\" (bar):\n  Revenue [$#,##0.0]: 2024=0.4, 2025=\u{2014}, 2026=4.1\nSpeaker notes: Pause on the jump."
+        "# Tidewater Q3\n\n## Slide 1: Shipping's carbon bill\n3% of global CO2\nPort\t\tShare\nNew York\t\t17%\n\n# Section: Proof\n\n## Slide 2: Revenue tripled\nFour ports live\nChart \"Revenue ($M)\" (bar):\n  Revenue [$#,##0.0]: 2024=0.4, 2025=\u{2014}, 2026=4.1\nSpeaker notes: Pause on the jump."
     );
+    assert!(s.sheets.is_empty());
     // No slide of it is a slide of the deck: only these words reach the model.
     assert!(read("pitch.pptx", b"not a zip").is_err());
 }

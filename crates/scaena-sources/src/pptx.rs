@@ -1,5 +1,5 @@
 //! A PowerPoint file as grounding (Vzestup's `pptxGrounding`): per slide its title, its body,
-//! each chart's cached figures, and its speaker notes, under the deck's title and its sections.
+//! its table rows, each chart's cached figures, and its speaker notes, under the deck's title and its sections.
 //! Only its words reach the model: no slide, node, or layout of it enters a deck (invariant 8).
 
 use crate::SourceError;
@@ -112,7 +112,16 @@ fn slide(pkg: &mut Package, index: usize, path: &str) -> String {
     }
     let rels = pkg.rels(path);
     for frame in frames {
-        let Some(chart) = frame.at(&["graphic", "graphicData", "chart"]) else { continue };
+        let Some(data) = frame.at(&["graphic", "graphicData"]) else { continue };
+        if let Some(table) = data.child("tbl") {
+            for row in table.all("tr") {
+                let cells: Vec<_> = row.all("tc").map(|c| text(c).replace(['\t', '\r', '\n'], " ")).collect();
+                if cells.iter().any(|c| !c.is_empty()) {
+                    parts.push(cells.join("\t"));
+                }
+            }
+        }
+        let Some(chart) = data.child("chart") else { continue };
         let Some(rel) = chart.rel_id() else { continue };
         let Some(target) = rels.iter().find(|r| r.id == rel).map(|r| r.target.clone()) else { continue };
         if let Some(chart) = pkg.xml(&target).and_then(|x| self::chart(&x)) {
