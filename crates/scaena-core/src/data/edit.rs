@@ -687,6 +687,16 @@ fn array(text: &str) -> Result<Array, String> {
     }
 }
 
+/// What stands between two members and between a key and its value in this object.
+fn separators<'a>(text: &'a str, element: &Element) -> (&'a str, &'a str) {
+    let between = match element.members.as_slice() {
+        [.., before, last] => &text[before.value.end..last.key_span.start],
+        _ => ", ",
+    };
+    let colon = element.members.last().map_or(": ", |last| &text[last.key_span.end..last.value.start]);
+    (between, colon)
+}
+
 /// `element`, the object `text` holds from `element.span.start`, with member `key` set to `value`
 /// (its JSON): its value rewritten where it has one, else added after its last member, laid out
 /// as the members before it are.
@@ -701,12 +711,7 @@ fn set_member(text: &str, element: &Element, key: &str, value: &str) -> String {
         [] => format!("{{{key}: {value}{}", &text[span.start + 1..span.end]),
         members => {
             let last = members.last().expect("a member");
-            // What stands between a key and its value, and between two members, in this object.
-            let colon = &text[last.key_span.end..last.value.start];
-            let between = match members {
-                [.., before, last] => &text[before.value.end..last.key_span.start],
-                _ => ", ",
-            };
+            let (between, colon) = separators(text, element);
             format!(
                 "{}{between}{key}{colon}{value}{}",
                 &text[span.start..last.value.end],
@@ -714,6 +719,37 @@ fn set_member(text: &str, element: &Element, key: &str, value: &str) -> String {
             )
         }
     }
+}
+
+/// Copy a row's layout but none of its values. A repeated key receives its new
+/// value only at its last occurrence, the one the reader uses.
+fn added_row(text: &str, like: &Element, columns: &[String], values: &Settings) -> String {
+    let mut given: IndexMap<&str, _> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, key)| values.get(&i).map(|&(v, k)| (key.as_str(), Some(json_value(v, k)))))
+        .collect();
+    let replacements: Vec<_> =
+        like.members.iter().rev().map(|m| given.get_mut(m.key.as_str()).and_then(Option::take)).collect();
+    let mut row = String::from("{");
+    let mut start = like.span.start + 1;
+    for (member, value) in like.members.iter().zip(replacements.into_iter().rev()) {
+        row.push_str(&text[start..member.value.start]);
+        row.push_str(value.as_deref().unwrap_or("null"));
+        start = member.value.end;
+    }
+    let (between, colon) = separators(text, like);
+    for (key, value) in given {
+        let Some(value) = value else { continue };
+        if row.len() > 1 {
+            row.push_str(between);
+        }
+        row.push_str(&Value::String(key.to_string()).to_string());
+        row.push_str(colon);
+        row.push_str(&value);
+    }
+    row.push_str(&text[start..like.span.end]);
+    row
 }
 
 /// The CSV file `text` with its header at `index` named `to`, every other byte as it was: the
@@ -756,22 +792,12 @@ fn json_file(text: &str, columns: &[String], edit: &RowEdit, values: &Settings) 
         }
         RowEdit::Add { row, .. } => {
             let at = row.unwrap_or(elements.len());
-            let value = |i: usize| values.get(&i).map_or_else(|| "null".to_string(), |&(v, k)| json_value(v, k));
             let like = if at > 0 { elements.get(at - 1) } else { elements.first() };
             let added = match like {
-                // The row before it, its values each set, and laid out as it is.
-                Some(like) => {
-                    let mut row = text[like.span.clone()].to_string();
-                    for (i, column) in columns.iter().enumerate() {
-                        let element = object(&row, 0)?;
-                        let has = element.members.iter().any(|m| &m.key == column);
-                        if has || values.contains_key(&i) {
-                            row = set_member(&row, &element, column, &value(i));
-                        }
-                    }
-                    row
-                }
+                Some(like) => added_row(text, like, columns, values),
                 None => {
+                    let value =
+                        |i: usize| values.get(&i).map_or_else(|| "null".to_string(), |&(v, k)| json_value(v, k));
                     let members: Vec<String> = (0..columns.len())
                         .map(|i| format!("{}: {}", Value::String(columns[i].clone()), value(i)))
                         .collect();
@@ -1016,6 +1042,22 @@ mod tests {
         let rename = RowEdit::Rename { column: "rev".into(), to: "net \"sales\"".into() };
         let after = edited(JSON, "data/q.json", text, rename).unwrap();
         assert_eq!(after, r#"[{"net \"sales\"":1.50, "other":{"rev":"rev"}, "net \"sales\"" : 2.00}, {}]"#);
+    }
+
+    #[test]
+    fn a_new_json_row_inherits_no_values_from_repeated_keys() {
+        let text = r#"[{"rev": 999, "r\u0065v": 1.50}, {"quarter": "Q3"}]"#;
+        let change = add(Some(1), &[("quarter", "Q2"), ("rev", "2.00")]);
+        let after = edited(JSON, "data/q.json", text, change).unwrap();
+        assert_eq!(
+            after,
+            r#"[{"rev": 999, "r\u0065v": 1.50}, {"rev": null, "r\u0065v": 2.00, "quarter": "Q2"}, {"quarter": "Q3"}]"#,
+            "carried a template value into the new record"
+        );
+        let files = BTreeMap::from([("data/q.json".into(), after.into_bytes())]);
+        assert_eq!(sheet(&deck(JSON), &files, "q").unwrap().rows[1], ["2.00", "Q2"]);
+        let set = edited(JSON, "data/q.json", text, set(0, "rev", "3")).unwrap();
+        assert_eq!(set, r#"[{"rev": 999, "r\u0065v": 3}, {"quarter": "Q3"}]"#);
     }
 
     /// In a JSON file a cell is its member's value: the layout around it stays, and a member a row
