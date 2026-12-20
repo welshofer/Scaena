@@ -155,9 +155,21 @@ fn changed_runs(text: &str, tidied: &str) -> Vec<(usize, usize, String)> {
         }
         return runs;
     }
+    // Keep the untouched lines between two trims out of the edit: a walkthrough follows
+    // the lines that survive, not their old positions in a replacement of the whole block.
+    let first = ours.iter().take_while(|line| line.trim().is_empty()).count();
+    let end = first + theirs.len();
+    if first > 0 && end < ours.len() && ours[first..end] == theirs[..] {
+        return vec![(0, starts[first], String::new()), (starts[end] - 1, at - 1, String::new())];
+    }
     let head = ours.iter().zip(&theirs).take_while(|(a, b)| a == b).count();
     let tail = ours[head..].iter().rev().zip(theirs[head..].iter().rev()).take_while(|(a, b)| a == b).count();
     let (from, to) = span(head, ours.len() - tail);
+    // Removing whole lines takes the following break, or the preceding one at the end.
+    if head + tail == theirs.len() {
+        let (from, to) = if tail > 0 { (from, to + 1) } else { (from - 1, to) };
+        return vec![(from, to, String::new())];
+    }
     vec![(from, to, theirs[head..theirs.len() - tail].join("\n"))]
 }
 
@@ -378,5 +390,7 @@ mod tests {
         // Lines taken away: the lines between those both start and end with.
         assert_eq!(changed_runs("```\nx\n```", "x"), vec![(0, 9, "x".into())]);
         assert_eq!(changed_runs("a\n\tb\nc", "a\n    b\nc"), vec![(2, 4, "    b".into())]);
+        assert_eq!(changed_runs("a\n", "a"), vec![(1, 2, String::new())]);
+        assert_eq!(changed_runs(" \n\n", ""), vec![(0, 3, String::new())]);
     }
 }

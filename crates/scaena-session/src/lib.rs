@@ -5418,6 +5418,21 @@ mod tests {
         taken(&mut s, &tidy);
         assert_eq!(s.code_words("revenue", "note").unwrap(), s.tidied("\tx = 1   \n\t\ty = 2\n", "plain"));
         assert!(s.tidying("revenue", "note").unwrap().is_empty(), "tidy again");
+        // Deleting whole lines must take the adjoining break, not replace an empty range.
+        for (text, line) in [("café\nnext\n", "1"), ("\n\ncafé\nnext", "3"), ("\n \ncafé\nnext\n\n", "3")] {
+            taken(
+                &mut s,
+                &[
+                    json!({ "op": "replace", "path": "/nodes/note/text", "value": text }),
+                    json!({ "op": "focus", "node": "note", "state": "revenue", "lines": line }),
+                ],
+            );
+            let tidy = s.tidying("revenue", "note").unwrap();
+            taken(&mut s, &tidy);
+            assert_eq!(s.code_words("revenue", "note").unwrap(), s.tidied(text, "plain"));
+            assert!(s.focusing("revenue", "note", "1").unwrap().is_empty(), "café stays in focus");
+            assert!(s.tidying("revenue", "note").unwrap().is_empty(), "tidy again");
+        }
         // Not Code, from its own props: no `code` anywhere, its role `body`.
         let not = s.uncoding("note").unwrap();
         taken(&mut s, &not);
