@@ -152,12 +152,15 @@ fn a_figure_that_quotes_the_data_is_set_again_with_its_claim() {
 #[test]
 fn swapping_two_quotes_updates_the_original_words_once() {
     let dir = revenue("swap-quotes");
+    let original = csv(&dir);
     let path = dir.join("deck.json");
     let mut deck: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let quote = |row| json!({ "data": "@q3", "row": row, "column": "revenue", "format": "$.1f" });
-    deck["states"][1]["props"]["title"] = json!({ "runs": [
+    let title = &mut deck["states"][1]["props"]["title"];
+    title.as_object_mut().unwrap().shift_remove("text");
+    title["runs"] = json!([
         { "text": "$23.9", "quote": quote(9) }, { "text": " vs " }, { "text": "$19.4", "quote": quote(10) }
-    ] });
+    ]);
     deck["spine"]["sections"][1]["beats"][0]["claim"] = json!("Core $23.9M vs Pro $19.4M.");
     deck["states"][1]["notes"] = json!("Pro $19.4M, Core $23.9M. Repeat: $19.4M.");
     std::fs::write(&path, serde_json::to_vec(&deck).unwrap()).unwrap();
@@ -167,12 +170,25 @@ fn swapping_two_quotes_updates_the_original_words_once() {
     ]);
     let edited = edit(&dir, "q3", swap, false).unwrap();
     assert!(edited.edited, "{edited:?}");
-    let deck: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(edited.errors, 0);
+    let deck: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let runs = &deck["states"][1]["props"]["title"]["runs"];
     assert_eq!(runs[0]["text"], "$19.4");
     assert_eq!(runs[2]["text"], "$23.9");
     assert_eq!(deck["spine"]["sections"][1]["beats"][0]["claim"], "Core $19.4M vs Pro $23.9M.", "cascaded swap");
     assert_eq!(deck["states"][1]["notes"], "Pro $23.9M, Core $19.4M. Repeat: $23.9M.");
+
+    // Restoring the file outside the editor takes the reverse path through W427.
+    std::fs::write(dir.join(CSV), original).unwrap();
+    let fixed = scaena_ops::lint::lint_fix(&scaena_ops::open(&dir).unwrap()).unwrap();
+    assert!(fixed.fixed.iter().any(|f| f.code == "W427"));
+    assert!(fixed.findings.iter().all(|f| f.code != "W427"));
+    let deck: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let runs = &deck["states"][1]["props"]["title"]["runs"];
+    assert_eq!(runs[0]["text"], "$23.9");
+    assert_eq!(runs[2]["text"], "$19.4");
+    assert_eq!(deck["spine"]["sections"][1]["beats"][0]["claim"], "Core $23.9M vs Pro $19.4M.", "lost claim fix");
+    assert_eq!(deck["states"][1]["notes"], "Pro $19.4M, Core $23.9M. Repeat: $19.4M.");
 }
 
 /// A quote that names its row by index keeps to that row as rows are added before it or taken

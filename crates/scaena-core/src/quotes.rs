@@ -297,13 +297,25 @@ fn alt(props: Option<&Value>) -> Option<&str> {
 /// The patch that sets each figure `stale` found again, and each word that says it with it.
 pub fn requote(stale: &[Stale]) -> Vec<JsonOp> {
     let mut ops = Vec::new();
-    let mut words = indexmap::IndexMap::<&str, (&Said, Vec<&Stale>)>::new();
     for s in stale {
         ops.push(JsonOp::Replace { path: format!("{}/text", s.path), value: Value::String(s.now.clone()) });
+    }
+    for (path, text) in requoted_words(stale) {
+        ops.push(JsonOp::Replace { path: path.to_string(), value: Value::String(text) });
+    }
+    ops
+}
+
+/// Each field with all its figures updated. W427 reports the figures individually,
+/// but fixes that replace the same field must all write the same words.
+pub fn requoted_words(stale: &[Stale]) -> indexmap::IndexMap<&str, String> {
+    let mut words = indexmap::IndexMap::<&str, (&Said, Vec<&Stale>)>::new();
+    for s in stale {
         for said in &s.words {
             words.entry(&said.path).or_insert_with(|| (said, Vec::new())).1.push(s);
         }
     }
+    let mut updated = indexmap::IndexMap::new();
     for (path, (said, changes)) in words {
         let text = if changes.len() == 1 {
             said.text.clone()
@@ -319,9 +331,9 @@ pub fn requote(stale: &[Stale]) -> Vec<JsonOp> {
             crate::sort::by_key(&mut spans, |&(at, end, _)| (at, std::cmp::Reverse(end)));
             rewritten(&said.original, spans)
         };
-        ops.push(JsonOp::Replace { path: path.to_string(), value: Value::String(text) });
+        updated.insert(path, text);
     }
-    ops
+    updated
 }
 
 /// `text` with each place `was` stands as a word in it written `now`, or `None` where it stands
