@@ -288,16 +288,6 @@ pub fn unfit(deck: &Deck, files: &dyn SourceFiles, name: &str, column: &str, val
 pub fn edit(deck: &Deck, files: &dyn SourceFiles, name: &str, edit: &RowEdit) -> Result<Edited, String> {
     let raw = raw(deck, files, name)?;
     let reader = Reader::new(deck, name);
-    // Each value as its column reads it, or why not.
-    let check = |column: &str, value: &str| -> Result<ColumnType, String> {
-        let i =
-            raw.columns.iter().position(|c| c == column).ok_or_else(|| {
-                format!("`@{name}` has no column `{column}`: its columns are {}", raw.columns.join(", "))
-            })?;
-        let kind = raw.types[i];
-        reader.read(column, kind, Value::String(value.to_string())).map_err(|e| format!("`@{name}`: {e}"))?;
-        Ok(kind)
-    };
     if let RowEdit::Rename { column, to } = edit {
         let columns = raw.columns.join(", ");
         let Some(index) = raw.columns.iter().position(|c| c == column) else {
@@ -338,29 +328,44 @@ pub fn edit(deck: &Deck, files: &dyn SourceFiles, name: &str, edit: &RowEdit) ->
         }
         _ => {}
     }
-    let values: Vec<Setting> = match edit {
-        RowEdit::Set { column, value, .. } => vec![(column.clone(), value.clone(), check(column, value)?)],
-        RowEdit::Add { values, .. } => {
-            let mut typed = Vec::with_capacity(values.len());
-            for (column, value) in values {
-                typed.push((column.clone(), value.clone(), check(column, value)?));
-            }
-            typed
-        }
-        RowEdit::Remove { .. } | RowEdit::Rename { .. } => Vec::new(),
+    let check = |column: &str, value: &str, index: Option<usize>| -> Result<_, String> {
+        let i = index
+            .ok_or_else(|| format!("`@{name}` has no column `{column}`: its columns are {}", raw.columns.join(", ")))?;
+        let kind = raw.types[i];
+        reader.read(column, kind, Value::String(value.to_string())).map_err(|e| format!("`@{name}`: {e}"))?;
+        Ok((i, kind))
     };
+    let mut checked = Settings::new();
+    match edit {
+        RowEdit::Set { column, value, .. } => {
+            let (i, kind) = check(column, value, raw.columns.iter().position(|c| c == column))?;
+            checked.insert(i, (value, kind));
+        }
+        RowEdit::Add { values, .. } => {
+            // A repeated CSV heading names its first field, as for a single cell.
+            let mut first = IndexMap::new();
+            for (i, column) in raw.columns.iter().enumerate() {
+                first.entry(column).or_insert(i);
+            }
+            for (column, value) in values {
+                let (i, kind) = check(column, value, first.get(column).copied())?;
+                checked.insert(i, (value, kind));
+            }
+        }
+        RowEdit::Remove { .. } | RowEdit::Rename { .. } => {}
+    }
     match &deck.data[name].source {
         Value::String(path) => {
             let bytes = files.bytes(path).ok_or_else(|| format!("`{path}` was not handed over"))?;
             let text = std::str::from_utf8(&bytes).map_err(|_| format!("`{path}` is not UTF-8"))?;
             let edited = if path.ends_with(".csv") {
-                csv(text, &raw.columns, edit, &values)?
+                csv(text, &raw.columns, edit, &checked)?
             } else {
-                json_file(text, &raw.columns, edit, &values)?
+                json_file(text, &raw.columns, edit, &checked)?
             };
             Ok(Edited::File { path: path.clone(), bytes: edited.into_bytes() })
         }
-        _ => Ok(Edited::Inline(inline(name, &raw.columns, deck, edit, &values)?)),
+        _ => Ok(Edited::Inline(inline(name, &raw.columns, deck, edit, &checked)?)),
     }
 }
 
@@ -368,8 +373,8 @@ pub fn edit(deck: &Deck, files: &dyn SourceFiles, name: &str, edit: &RowEdit) ->
 /// read: it never should be.
 const UNREAD: &str = "the file reads otherwise than its rows were read: edit it in its file";
 
-/// A value an edit sets: its column, the value as typed, and the column's type.
-type Setting = (String, String, ColumnType);
+/// Checked values by column position, as typed and with the column's type.
+type Settings<'a> = IndexMap<usize, (&'a str, ColumnType)>;
 
 /// A CSV value as a field: as typed, a number or a boolean without the space around it, quoted
 /// where `quote` says it was or where it has to be.
@@ -463,7 +468,7 @@ fn records(text: &str) -> Vec<Record> {
 }
 
 /// The CSV `text` with `edit` made.
-fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Result<String, String> {
+fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &Settings) -> Result<String, String> {
     let all = records(text);
     let before_last = all.iter().rev().nth(1);
     let read: Vec<&Record> = all.iter().filter(|r| !r.blank).collect();
@@ -473,17 +478,15 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Re
         let field = csv_field(value, kind, quote);
         if columns.len() == 1 && field.is_empty() { "\"\"".to_string() } else { field }
     };
-    let index = |column: &str| columns.iter().position(|c| c == column).expect("checked against the columns");
     let mut out = String::with_capacity(text.len() + 64);
     match edit {
         RowEdit::Rename { .. } => return Err("a column is renamed apart from its rows".into()),
         RowEdit::Set { row, .. } => {
-            let (column, value, kind) = values.first().ok_or("no value to set")?;
+            let (&i, &(value, kind)) = values.first().ok_or("no value to set")?;
             let record = *rows.get(*row).ok_or(UNREAD)?;
-            let i = index(column);
             let field = record.fields.get(i).ok_or(UNREAD)?.clone();
             out.push_str(&text[..field.start]);
-            out.push_str(&field_text(value, *kind, quoted(record, i)));
+            out.push_str(&field_text(value, kind, quoted(record, i)));
             out.push_str(&text[field.end..]);
         }
         RowEdit::Add { row, .. } => {
@@ -498,10 +501,7 @@ fn csv(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Re
             };
             let line = (0..columns.len())
                 .map(|i| {
-                    let (value, kind) = values
-                        .iter()
-                        .find(|(c, ..)| index(c) == i)
-                        .map_or(("", ColumnType::String), |(_, v, k)| (v.as_str(), *k));
+                    let (value, kind) = values.get(&i).copied().unwrap_or(("", ColumnType::String));
                     field_text(value, kind, like.is_some_and(|r| quoted(r, i)))
                 })
                 .collect::<Vec<_>>()
@@ -741,24 +741,21 @@ fn json_renamed(text: &str, from: &str, to: &str) -> Result<String, String> {
 }
 
 /// The JSON file `text` with `edit` made.
-fn json_file(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting]) -> Result<String, String> {
+fn json_file(text: &str, columns: &[String], edit: &RowEdit, values: &Settings) -> Result<String, String> {
     let array = array(text)?;
     let elements = &array.elements;
     let splice = |range: Range<usize>, with: &str| format!("{}{with}{}", &text[..range.start], &text[range.end..]);
     Ok(match edit {
         RowEdit::Rename { .. } => return Err("a column is renamed apart from its rows".into()),
-        RowEdit::Set { row, .. } => {
-            let (column, value, kind) = values.first().ok_or("no value to set")?;
+        RowEdit::Set { row, column, .. } => {
+            let (_, &(value, kind)) = values.first().ok_or("no value to set")?;
             let element = elements.get(*row).ok_or(UNREAD)?;
-            let object = set_member(text, element, column, &json_value(value, *kind));
+            let object = set_member(text, element, column, &json_value(value, kind));
             splice(element.span.clone(), &object)
         }
         RowEdit::Add { row, .. } => {
             let at = row.unwrap_or(elements.len());
-            let value = |i: usize| {
-                let column = &columns[i];
-                values.iter().find(|(c, ..)| c == column).map_or("null".to_string(), |(_, v, k)| json_value(v, *k))
-            };
+            let value = |i: usize| values.get(&i).map_or_else(|| "null".to_string(), |&(v, k)| json_value(v, k));
             let like = if at > 0 { elements.get(at - 1) } else { elements.first() };
             let added = match like {
                 // The row before it, its values each set, and laid out as it is.
@@ -767,8 +764,7 @@ fn json_file(text: &str, columns: &[String], edit: &RowEdit, values: &[Setting])
                     for (i, column) in columns.iter().enumerate() {
                         let element = object(&row, 0)?;
                         let has = element.members.iter().any(|m| &m.key == column);
-                        let given = values.iter().any(|(c, ..)| c == column);
-                        if has || given {
+                        if has || values.contains_key(&i) {
                             row = set_member(&row, &element, column, &value(i));
                         }
                     }
@@ -829,7 +825,7 @@ fn inline(
     columns: &[String],
     deck: &Deck,
     edit: &RowEdit,
-    values: &[Setting],
+    values: &Settings,
 ) -> Result<Vec<Value>, String> {
     let rows = format!("/data/{}/source/inline", token(name));
     let typed = |value: &str, kind: ColumnType| -> Value {
@@ -837,17 +833,18 @@ fn inline(
     };
     Ok(match edit {
         RowEdit::Rename { .. } => return Err("a column is renamed apart from its rows".into()),
-        RowEdit::Set { row, .. } => {
-            let (column, value, kind) = values.first().ok_or("no value to set")?;
+        RowEdit::Set { row, column, .. } => {
+            let (_, &(value, kind)) = values.first().ok_or("no value to set")?;
             let held = deck.data[name].source["inline"][*row].get(column).is_some();
             let op = if held { "replace" } else { "add" };
-            vec![json!({ "op": op, "path": format!("{rows}/{row}/{}", token(column)), "value": typed(value, *kind) })]
+            vec![json!({ "op": op, "path": format!("{rows}/{row}/{}", token(column)), "value": typed(value, kind) })]
         }
         RowEdit::Add { row, .. } => {
             let object: serde_json::Map<String, Value> = columns
                 .iter()
-                .map(|column| {
-                    let value = values.iter().find(|(c, ..)| c == column).map_or(Value::Null, |(_, v, k)| typed(v, *k));
+                .enumerate()
+                .map(|(i, column)| {
+                    let value = values.get(&i).map_or(Value::Null, |&(v, k)| typed(v, k));
                     (column.clone(), value)
                 })
                 .collect();
