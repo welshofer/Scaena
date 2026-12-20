@@ -5,6 +5,7 @@
 //! (SPEC §13).
 
 use crate::data::{ColumnType, Datum};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// A value's type, as the checker sees it. `Null` is the literal `null`, which goes
@@ -409,17 +410,29 @@ const FUNCTIONS: &str = "abs, round, floor, ceil, min, max, year, quarter, month
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bound {
     expr: Expr,
+    positions: BTreeMap<String, usize>,
     pub ty: Type,
 }
 
 impl Expr {
     /// Check this expression against columns `names` of `types`, and bind it to them.
     pub fn bind(&self, names: &[String], types: &[ColumnType]) -> Result<Bound, ExprError> {
-        let ty = self.check(names, types)?;
-        Ok(Bound { expr: self.clone(), ty })
+        let mut positions = BTreeMap::new();
+        let ty = self.check(&mut |name, at| {
+            if let Some(&c) = positions.get(name) {
+                return Ok(Type::of(types[c]));
+            }
+            let Some(c) = names.iter().position(|n| n == name) else {
+                let have = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+                return Err(ExprError { at, message: format!("no column `{name}`; there are {have}"), data: true });
+            };
+            positions.insert(name.to_string(), c);
+            Ok(Type::of(types[c]))
+        })?;
+        Ok(Bound { expr: self.clone(), positions, ty })
     }
 
-    fn check(&self, names: &[String], types: &[ColumnType]) -> Result<Type, ExprError> {
+    fn check(&self, field: &mut dyn FnMut(&str, usize) -> Result<Type, ExprError>) -> Result<Type, ExprError> {
         let wrong = |at: usize, message: String| ExprError { at, message, data: true };
         let at = |e: &Expr| match e {
             Expr::Field(_, at) | Expr::Binary(.., at) | Expr::In(.., at) | Expr::Call(.., at) => *at,
@@ -431,33 +444,27 @@ impl Expr {
             Expr::Text(_) => Type::Text,
             Expr::Bool(_) => Type::Bool,
             Expr::Null => Type::Null,
-            Expr::Field(name, pos) => match names.iter().position(|n| n == name) {
-                Some(c) => Type::of(types[c]),
-                None => {
-                    let have = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-                    return Err(wrong(*pos, format!("no column `{name}`; there are {have}")));
-                }
-            },
-            Expr::Not(e) => match e.check(names, types)? {
+            Expr::Field(name, pos) => field(name, *pos)?,
+            Expr::Not(e) => match e.check(field)? {
                 Type::Bool | Type::Null => Type::Bool,
                 t => return Err(wrong(at(e), format!("`!` takes true or false, not {}", t.name()))),
             },
-            Expr::Negate(e) => match e.check(names, types)? {
+            Expr::Negate(e) => match e.check(field)? {
                 Type::Number | Type::Null => Type::Number,
                 t => return Err(wrong(at(e), format!("`-` takes a number, not {}", t.name()))),
             },
-            Expr::Binary(op, l, r, pos) => binary_type(op, l.check(names, types)?, r.check(names, types)?, *pos)?,
+            Expr::Binary(op, l, r, pos) => binary_type(op, l.check(field)?, r.check(field)?, *pos)?,
             Expr::Chain(first, rest) => {
-                let mut a = first.check(names, types)?;
+                let mut a = first.check(field)?;
                 for (op, r, pos) in rest {
-                    a = binary_type(op, a, r.check(names, types)?, *pos)?;
+                    a = binary_type(op, a, r.check(field)?, *pos)?;
                 }
                 a
             }
             Expr::In(e, items, pos) => {
-                let t = e.check(names, types)?;
+                let t = e.check(field)?;
                 for item in items {
-                    let u = item.check(names, types)?;
+                    let u = item.check(field)?;
                     if t.with(u).is_none() {
                         return Err(wrong(*pos, format!("`in` compares {} with {}", t.name(), u.name())));
                     }
@@ -465,7 +472,7 @@ impl Expr {
                 Type::Bool
             }
             Expr::Call(name, args, pos) => {
-                let got: Vec<Type> = args.iter().map(|a| a.check(names, types)).collect::<Result<_, _>>()?;
+                let got: Vec<Type> = args.iter().map(|a| a.check(field)).collect::<Result<_, _>>()?;
                 let arity = |n: std::ops::RangeInclusive<usize>, how: &str| -> Result<(), ExprError> {
                     if n.contains(&got.len()) { Ok(()) } else { Err(wrong(*pos, format!("`{name}` takes {how}"))) }
                 };
@@ -566,9 +573,14 @@ fn binary_type(op: &str, a: Type, b: Type, pos: usize) -> Result<Type, ExprError
 }
 
 impl Bound {
-    /// The expression's value on `row`.
+    /// The expression's value on `row`, whose columns may be in a different order.
     pub fn eval(&self, row: &[Datum], names: &[String]) -> Datum {
-        eval(&self.expr, row, names)
+        eval(&self.expr, &|name| names.iter().position(|n| n == name).map_or(Datum::Null, |c| row[c].clone()))
+    }
+
+    /// A row of the table this expression was bound to, before its columns change.
+    pub(crate) fn on_row(&self, row: &[Datum]) -> Datum {
+        eval(&self.expr, &|name| row[self.positions[name]].clone())
     }
 }
 
@@ -581,48 +593,48 @@ fn truth(d: &Datum) -> bool {
     matches!(d, Datum::Bool(true))
 }
 
-fn eval(e: &Expr, row: &[Datum], names: &[String]) -> Datum {
+fn eval(e: &Expr, field: &dyn Fn(&str) -> Datum) -> Datum {
     match e {
         Expr::Number(n) => number(*n),
         Expr::Text(t) => Datum::Text(t.clone()),
         Expr::Bool(b) => Datum::Bool(*b),
         Expr::Null => Datum::Null,
-        Expr::Field(name, _) => names.iter().position(|n| n == name).map_or(Datum::Null, |c| row[c].clone()),
-        Expr::Not(e) => Datum::Bool(!truth(&eval(e, row, names))),
-        Expr::Negate(e) => match eval(e, row, names) {
+        Expr::Field(name, _) => field(name),
+        Expr::Not(e) => Datum::Bool(!truth(&eval(e, field))),
+        Expr::Negate(e) => match eval(e, field) {
             Datum::Number(n) => Datum::Number(-n),
             _ => Datum::Null,
         },
         Expr::Binary(op, l, r, _) => {
-            let a = eval(l, row, names);
+            let a = eval(l, field);
             if *op == "&&" && !truth(&a) {
                 return Datum::Bool(false);
             }
             if *op == "||" && truth(&a) {
                 return Datum::Bool(true);
             }
-            let b = eval(r, row, names);
+            let b = eval(r, field);
             binary(op, a, b)
         }
         Expr::Chain(first, rest) => {
-            let mut a = eval(first, row, names);
+            let mut a = eval(first, field);
             for (op, r, _) in rest {
                 // As `Binary` does, link by link: `&&` and `||` stop early.
                 a = match *op {
                     "&&" if !truth(&a) => Datum::Bool(false),
                     "||" if truth(&a) => Datum::Bool(true),
-                    _ => binary(op, a, eval(r, row, names)),
+                    _ => binary(op, a, eval(r, field)),
                 };
             }
             a
         }
         Expr::In(e, items, _) => {
-            let v = eval(e, row, names);
-            Datum::Bool(!matches!(v, Datum::Null) && items.iter().any(|i| eval(i, row, names) == v))
+            let v = eval(e, field);
+            Datum::Bool(!matches!(v, Datum::Null) && items.iter().any(|i| eval(i, field) == v))
         }
         Expr::Call(name, args, _) => {
             // Binding checked every argument, including the branches this row won't use.
-            let value = |a: &Expr| eval(a, row, names);
+            let value = |a: &Expr| eval(a, field);
             match name.as_str() {
                 "if" => {
                     let branch = if truth(&value(&args[0])) { 1 } else { 2 };
@@ -747,6 +759,15 @@ mod tests {
         let (names, types, row) = table();
         let bound = parse(src).unwrap().bind(&names, &types).unwrap_or_else(|e| panic!("{src}: {e}"));
         bound.eval(&row, &names)
+    }
+
+    #[test]
+    fn bound_rows_keep_each_fields_first_position() {
+        let names = ["x", "x", "y"].map(String::from);
+        let row = [Datum::Number(3.0), Datum::Number(9.0), Datum::Number(2.0)];
+        let bound = parse("x * x - y").unwrap().bind(&names, &[ColumnType::Number; 3]).unwrap();
+        assert_eq!(bound.on_row(&row), Datum::Number(7.0));
+        assert_eq!(bound.eval(&row, &["y", "x", "x"].map(String::from)), Datum::Number(78.0));
     }
 
     #[test]
