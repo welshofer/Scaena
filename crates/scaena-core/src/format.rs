@@ -1087,11 +1087,19 @@ fn read_name(rest: &str, list: &[&str]) -> Option<(usize, usize)> {
 
 /// Read a date in the ISO 8601 forms [`DateFormat::iso`] lists.
 pub fn read_iso(text: &str) -> Result<DateTime, FormatError> {
+    static ISO: std::sync::LazyLock<[DateFormat; 5]> = std::sync::LazyLock::new(DateFormat::iso);
     let text = text.trim().strip_suffix('Z').unwrap_or(text.trim());
-    let locale = Locale::of(None);
-    DateFormat::iso().iter().find_map(|f| f.read(text, locale).ok()).ok_or_else(|| {
-        bad(format!("`{text}` is not an ISO 8601 date (YYYY, YYYY-MM, YYYY-MM-DD, or with Thh:mm[:ss])"))
-    })
+    // The separators distinguish the five forms even when a field isn't zero-padded.
+    let [seconds, minutes, day, month, year] = &*ISO;
+    let form = match text.matches(['-', ':']).count() {
+        0 => year,
+        1 => month,
+        2 => day,
+        3 => minutes,
+        _ => seconds,
+    };
+    form.read(text, Locale::of(None))
+        .map_err(|_| bad(format!("`{text}` is not an ISO 8601 date (YYYY, YYYY-MM, YYYY-MM-DD, or with Thh:mm[:ss])")))
 }
 
 #[cfg(test)]
@@ -1243,6 +1251,19 @@ mod tests {
         assert_eq!(DateTime::ymd(2025, 3, 1).unwrap().day_of_year(), 60);
         assert!(DateTime::ymd(2025, 2, 29).is_none());
         assert!(DateTime::ymd(2025, 4, 31).is_none());
+    }
+
+    #[test]
+    fn iso_dates_keep_their_field_widths_and_require_the_whole_form() {
+        let day = DateTime::ymd(2024, 2, 29).unwrap();
+        assert_eq!(read_iso(" 2024 ").unwrap(), DateTime::ymd(2024, 1, 1).unwrap());
+        assert_eq!(read_iso("2024-2").unwrap(), DateTime::ymd(2024, 2, 1).unwrap());
+        assert_eq!(read_iso("2024-2-29").unwrap(), day);
+        assert_eq!(read_iso("2024-02-29T1:02Z").unwrap().0, day.0 + 3720);
+        assert_eq!(read_iso(" 2024-02-29T01:02:3Z ").unwrap().0, day.0 + 3723);
+        for bad in ["2023-02-29", "2024:02", "2024-02-29T01", "2024-02-29T01:02:03:04"] {
+            assert!(read_iso(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
