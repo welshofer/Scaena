@@ -21,6 +21,8 @@
 //! Offsets are bytes of the text, on its characters' boundaries; a tab stop is `tab` columns, and
 //! a tab in the text stands to the next stop, as the engine lays code out.
 
+use crate::lists::{breaks, paragraphs};
+
 /// A text and its selection after a key: `from` and `to` are where the selection starts and
 /// ends, a caret where they meet.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -62,7 +64,7 @@ pub fn keyed(text: &str, from: usize, to: usize, key: Key, tab: usize, language:
     let make = language.and_then(super::language).is_some_and(|l| l.name == "makefile");
     let tabs = make || tabbed(text, from);
     Some(match key {
-        Key::Tab if text[from..to].contains('\n') => indent(text, from, to, &stop(tabs, tab, 0)),
+        Key::Tab if text[from..to].contains(breaks) => indent(text, from, to, &stop(tabs, tab, 0)),
         Key::Tab => {
             let column = column(text, line_start(text, from), from, tab);
             let put = stop(tabs, tab, column);
@@ -86,37 +88,24 @@ fn tabbed(text: &str, at: usize) -> bool {
     if let Some(first) = own.chars().next() {
         return first == '\t';
     }
-    text.split('\n')
+    text.split(breaks)
         .find(|line| line.starts_with([' ', '\t']) && !line.trim().is_empty())
         .is_some_and(|line| line.starts_with('\t'))
 }
 
 /// Where the line `at` stands on starts.
 fn line_start(text: &str, at: usize) -> usize {
-    text[..at].rfind('\n').map_or(0, |k| k + 1)
+    text[..at].rsplit_once(breaks).map_or(0, |(_, rest)| at - rest.len())
 }
 
 /// Where the line `at` stands on ends, before its break.
 fn line_end(text: &str, at: usize) -> usize {
-    text[at..].find('\n').map_or(text.len(), |k| at + k)
+    text[at..].find(breaks).map_or(text.len(), |k| at + k)
 }
 
 /// The column `at` stands at on the line that starts at `start`, a tab to the next stop.
 fn column(text: &str, start: usize, at: usize, tab: usize) -> usize {
     text[start..at].chars().fold(0, |col, c| if c == '\t' { col + tab - col % tab } else { col + 1 })
-}
-
-/// Where each line the selection from `from` to `to` touches starts: a selection that ends at a
-/// line's start does not touch that line, unless it is a caret there.
-fn lines_of(text: &str, from: usize, to: usize) -> Vec<usize> {
-    let last = if to > from && line_start(text, to) == to { to - 1 } else { to };
-    let mut starts = vec![line_start(text, from)];
-    let mut at = starts[0];
-    while let Some(k) = text[at..last.max(at)].find('\n') {
-        at += k + 1;
-        starts.push(at);
-    }
-    starts
 }
 
 /// The indentation at the start of the line at `start`: its spaces and tabs.
@@ -144,14 +133,20 @@ fn dedent(text: &str, from: usize, to: usize, tab: usize) -> Keyed {
 /// and what to put there. The selection moves with what it stands after, and a caret at a line's
 /// start stays at its line's start where something is taken.
 fn edit_lines(text: &str, from: usize, to: usize, edit: impl Fn(&str) -> (usize, String)) -> Keyed {
-    let starts = lines_of(text, from, to);
-    let mut out = String::with_capacity(text.len() + starts.len() * 8);
+    let first = line_start(text, from);
+    let lines = paragraphs(&text[first..line_end(text, to)]);
+    let mut out = String::with_capacity(text.len() + lines.len() * 8);
     let (mut new_from, mut new_to) = (from, to);
     let mut copied = 0;
     let mut shift: isize = 0;
-    for &start in &starts {
+    for line in lines {
+        let start = first + line.start;
+        // A selection ending at a line's start leaves that line alone, unlike a caret there.
+        if start == to && from != to {
+            break;
+        }
         out.push_str(&text[copied..start]);
-        let line = &text[start..line_end(text, start)];
+        let line = &text[start..first + line.end];
         let (taken, put) = edit(line);
         // Where `offset`, on this line or past it, goes, `moved` by the lines before.
         let at = |offset: usize, moved: isize| -> usize {
