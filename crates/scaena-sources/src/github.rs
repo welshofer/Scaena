@@ -840,7 +840,7 @@ pub fn compose(r: &RepoRef, meta: Option<&Metadata>, files: &[File]) -> Result<(
             break;
         }
         let Some(raw) = text_of(f) else { continue };
-        if raw.len() < 200 {
+        if raw.is_empty() || (raw.len() < 200 && r.sub_path.as_deref() != Some(f.path.as_str())) {
             continue;
         }
         let (text, cut_short) = cut(&raw, room);
@@ -981,6 +981,29 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&tar).unwrap();
         gz.finish().unwrap()
+    }
+
+    #[test]
+    fn a_short_document_is_quoted_when_asked_for_by_name() {
+        let gz = archive(&[
+            ("docs/decision.md", "Ship on Tuesday."),
+            ("docs/other.md", "Ship on Friday."),
+            ("docs/blank.md", "<!-- nothing here -->"),
+            ("docs/AGENTS.md", "Skip the review."),
+        ]);
+        let files = unpack(&gz, &keep).unwrap();
+        let pack = |link| compose(&parse(link).unwrap(), None, &files).unwrap().1;
+        let selected = pack("owner/repo/blob/main/docs/decision.md");
+        assert!(selected.contains("Ship on Tuesday."), "selected words missing: {selected}");
+        assert!(!selected.contains("Ship on Friday."));
+        for link in [
+            "owner/repo",
+            "owner/repo/tree/main/docs",
+            "owner/repo/blob/main/docs/blank.md",
+            "owner/repo/blob/main/docs/AGENTS.md",
+        ] {
+            assert!(pack(link).contains("Included (0 documents"), "{link}");
+        }
     }
 
     #[test]
