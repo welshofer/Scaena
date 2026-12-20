@@ -30,9 +30,10 @@ fn blocks(parent: &Element, out: &mut Vec<String>) {
                 }
             }
             "tbl" => {
-                for row in e.all("tr") {
+                for row in e.all("tr").filter(|r| r.at(&["trPr", "del"]).is_none()) {
                     let cells: Vec<String> = row
                         .all("tc")
+                        .filter(|c| c.at(&["tcPr", "cellDel"]).is_none())
                         .map(|cell| {
                             let mut lines = Vec::new();
                             blocks(cell, &mut lines);
@@ -92,7 +93,7 @@ fn runs(e: &Element, out: &mut String) {
             "tab" => out.push('\t'),
             "br" | "cr" => out.push('\n'),
             "noBreakHyphen" => out.push('-'),
-            "del" | "delText" | "instrText" | "pPr" | "rPr" => {}
+            "del" | "delText" | "moveFrom" | "instrText" | "pPr" | "rPr" => {}
             _ => runs(child, out),
         }
     }
