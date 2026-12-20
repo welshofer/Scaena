@@ -82,17 +82,26 @@ pub fn read(text: &str, locale: &Locale) -> Option<Cells> {
 /// The columns' names: each cell of the first row, its spaces and line breaks one space; an
 /// empty one `column N`, and one the row has already `name 2`, `name 3`, ….
 fn names(header: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(header.len());
+    // Each name, even one made here, can itself be a later heading's base.
+    let mut next = IndexMap::<String, usize>::with_capacity(header.len());
     for (i, cell) in header.iter().enumerate() {
         let words = cell.split_whitespace().collect::<Vec<_>>().join(" ");
         let base = if words.is_empty() { format!("column {}", i + 1) } else { words };
-        let name = (1..)
-            .map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") })
-            .find(|n| !out.contains(n))
-            .expect("some number is free");
-        out.push(name);
+        let Some(mut n) = next.get(&base).copied() else {
+            next.insert(base, 2);
+            continue;
+        };
+        loop {
+            let name = format!("{base} {n}");
+            n += 1;
+            if !next.contains_key(&name) {
+                next[&base] = n;
+                next.insert(name, 2);
+                break;
+            }
+        }
     }
-    out
+    next.into_keys().collect()
 }
 
 /// A cell's number, as it shows it.
@@ -316,6 +325,19 @@ mod tests {
         let cells = read("\tValue\tValue\t\"Revenue\n(USD)\"\nA\t1\t2\t3\n", en()).unwrap();
         assert_eq!(cells.columns, ["column 1", "Value", "Value 2", "Revenue (USD)"]);
         assert_eq!(cells.name, "column-1-value-value-2");
+    }
+
+    #[test]
+    fn repeated_headings_skip_names_already_used_by_other_columns() {
+        let cells = read("\tA\tA 2\tA\tA 2\tA\tcolumn 1\nx\t1\t2\t3\t4\t5\ty", en()).unwrap();
+        assert_eq!(cells.columns, ["column 1", "A", "A 2", "A 3", "A 2 2", "A 4", "column 1 2"]);
+        assert!(cells.schema.keys().eq(&cells.columns));
+        assert_eq!(cells.csv, "column 1,A,A 2,A 3,A 2 2,A 4,column 1 2\nx,1,2,3,4,5,y\n");
+
+        let row = vec!["Value"; 1024].join("\t");
+        let cells = read(&format!("{row}\n{row}"), en()).unwrap();
+        assert_eq!(cells.columns.last().unwrap(), "Value 1024");
+        assert_eq!(cells.schema.len(), 1024);
     }
 
     /// Text that is not a sheet's rows pastes as text: one cell to a row, rows of different
