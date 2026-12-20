@@ -918,6 +918,15 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_boolean_writes_a_missing_value_not_false() {
+        let csv = r#"{"q":{"source":"a.csv","schema":{"ok":"boolean"}}}"#;
+        assert_eq!(edited(csv, "a.csv", "id,ok\n1,true\n", set(0, "ok", "  ")).unwrap(), "id,ok\n1,\n");
+        let json = r#"{"q":{"source":"a.json","schema":{"ok":"boolean"}}}"#;
+        let after = edited(json, "a.json", r#"[{"ok":false}]"#, set(0, "ok", "")).unwrap();
+        assert_eq!(after, r#"[{"ok":null}]"#);
+    }
+
+    #[test]
     fn clearing_the_only_field_keeps_its_row() {
         let source = r#"{"q":{"source":"data/q.csv","schema":{"value":"number"}}}"#;
         let path = "data/q.csv";
