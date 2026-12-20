@@ -56,6 +56,18 @@ fn tab_stands_to_the_next_stop_or_indents_the_lines() {
 }
 
 #[test]
+fn code_keys_follow_the_lines_the_slide_shows() {
+    for br in ["\r", "\r\n", "\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+        let selected = format!("[é{br}b{br}]c");
+        let indented = format!("    [é{br}    b{br}]c");
+        assert_eq!(press(&selected, Key::Tab), indented);
+        assert_eq!(press(&indented, Key::ShiftTab), selected);
+        assert_eq!(press(&format!("x{br}  b|"), Key::Return), format!("x{br}  b\n  |"));
+        assert_eq!(press(&format!("a{br}\tb{br}|x"), Key::Tab), format!("a{br}\tb{br}\t|x"));
+    }
+}
+
+#[test]
 fn shift_tab_takes_a_stop_off_each_line() {
     assert_eq!(press("        |x", Key::ShiftTab), "    |x");
     assert_eq!(press("  x|y", Key::ShiftTab), "x|y");
