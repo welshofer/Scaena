@@ -214,8 +214,13 @@ pub fn load(deck: &Deck, files: &dyn SourceFiles, name: &str) -> Result<Table, D
     for (header, values) in records {
         let known = last.as_ref().is_some_and(|(h, _)| Rc::ptr_eq(h, &header) || h[..] == header[..]);
         if !known {
-            // A JSON row may name its columns in another order, or leave one out, which is null.
-            let at = header.iter().map(|c| columns.iter().position(|x| x == c).expect("a column")).collect();
+            let at = if header[..] == columns[..] {
+                // CSV fields are positional even when two headings are identical.
+                (0..columns.len()).collect()
+            } else {
+                // A JSON row may name its columns in another order, or leave one out, which is null.
+                header.iter().map(|c| columns.iter().position(|x| x == c).expect("a column")).collect()
+            };
             last = Some((Rc::clone(&header), at));
         }
         let at = &last.as_ref().expect("worked out above").1;
@@ -474,6 +479,20 @@ mod tests {
         assert_eq!(t.types, [ColumnType::String, ColumnType::Number, ColumnType::String]);
         assert_eq!(t.rows[0], [Datum::Text("Q1".into()), Datum::Number(1.5), Datum::Text("a, \"b\"".into())]);
         assert_eq!(t.rows[1][1], Datum::Null);
+    }
+
+    #[test]
+    fn repeated_csv_headings_keep_each_physical_value_after_editing() {
+        let d = deck(r#"{"q":{"source":"d.csv","schema":{"cost":"number"}}}"#);
+        let input = files("d.csv", "cost,cost\n10,20\n30,\n");
+        let table = load(&d, &input, "q").unwrap();
+        assert_eq!(table.rows[0], [Datum::Number(10.0), Datum::Number(20.0)], "overwritten first field");
+        assert_eq!(table.rows[1], [Datum::Number(30.0), Datum::Null]);
+        let set = edit::RowEdit::Set { row: 0, column: "cost".into(), value: "15".into() };
+        let edit::Edited::File { path, bytes } = edit::edit(&d, &input, "q", &set).unwrap() else { panic!() };
+        let after = load(&d, &BTreeMap::from([(path, bytes)]), "q").unwrap();
+        assert_eq!(after.rows[0][after.column("cost").unwrap()], Datum::Number(15.0));
+        assert_eq!(after.rows[0][1], Datum::Number(20.0));
     }
 
     #[test]
