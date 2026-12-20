@@ -10,7 +10,7 @@
 
 use super::{ColumnType, DateFormat, Datum, Locale, SourceFiles, cell};
 use crate::Deck;
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -194,22 +194,29 @@ fn raw(deck: &Deck, files: &dyn SourceFiles, name: &str) -> Result<Raw, String> 
         }
         None => {
             // The first row's keys, then any a later row names first; with no rows, the schema's.
-            let mut columns: Vec<String> = Vec::new();
-            for (key, ..) in keyed.iter().flatten() {
-                if !columns.contains(key) {
-                    columns.push(key.clone());
-                }
-            }
+            let mut columns = IndexSet::new();
             if keyed.is_empty() {
-                columns = schema.keys().cloned().collect();
+                columns.extend(schema.keys().cloned());
             }
-            let cell = |row: &[(String, String, Value)], column: &str| {
-                // A key twice: the reader reads the last.
-                (row.iter().rev().find(|(key, ..)| key == column))
-                    .map_or((String::new(), Value::Null), |(_, text, value)| (text.clone(), value.clone()))
-            };
-            let rows = keyed.iter().map(|row| columns.iter().map(|c| cell(row, c)).collect()).collect();
-            (columns, rows)
+            let empty = || (String::new(), Value::Null);
+            let mut rows = Vec::with_capacity(keyed.len());
+            for row in keyed {
+                let mut cells = vec![empty(); columns.len()];
+                for (key, text, value) in row {
+                    let (i, new) = columns.insert_full(key);
+                    if new {
+                        cells.push((text, value));
+                    } else {
+                        // A key twice: the reader reads the last.
+                        cells[i] = (text, value);
+                    }
+                }
+                rows.push(cells);
+            }
+            for row in &mut rows {
+                row.resize_with(columns.len(), empty);
+            }
+            (columns.into_iter().collect(), rows)
         }
     };
     let types = (columns.iter())
@@ -1064,6 +1071,9 @@ mod tests {
         let json =
             sheet(&deck(JSON), &files("data/q.json", r#"[{"rev": 1.50, "quarter": "Q1"}, {"quarter": null}]"#), "q");
         assert_eq!(json.unwrap().rows, [["1.50", "Q1"], ["", ""]]);
+        let sparse = r#"[{"rev":1,"rev":1.50},{"quarter":"Q2","rev":2.10},{"note":"new"}]"#;
+        let json = sheet(&deck(JSON), &files("data/q.json", sparse), "q").unwrap();
+        assert_eq!(json.rows, [["1.50", "", ""], ["2.10", "Q2", ""], ["", "", "new"]]);
         // A header and no rows: the header's columns, in its order.
         let empty = sheet(&deck(CSV), &files("data/q.csv", "note,quarter,rev\n"), "q").unwrap();
         let names: Vec<&str> = empty.columns.iter().map(|c| c.name.as_str()).collect();
