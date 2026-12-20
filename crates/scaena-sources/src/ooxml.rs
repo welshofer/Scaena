@@ -90,6 +90,14 @@ impl Package {
         xml::parse(&text).map_err(|e| SourceError::Unreadable(format!("its {path} does not read: {e}")))
     }
 
+    /// An optional part may be absent, but one the package holds must read.
+    pub fn optional_part(&mut self, path: &str) -> Result<Option<Element>, SourceError> {
+        if self.zip.index_for_name(path).is_none() {
+            return Ok(None);
+        }
+        self.part(path, &format!("its {path} does not read")).map(Some)
+    }
+
     /// The relationships of the part at `path`, each target a path in the package (or an
     /// address, where it is external).
     pub fn rels(&mut self, path: &str) -> Vec<Rel> {
@@ -189,6 +197,8 @@ mod tests {
         let mut pkg = Package::within(&bytes, most).unwrap();
         let refused = pkg.part("word/document.xml", "missing").unwrap_err().to_string();
         assert!(refused.contains("its word/document.xml unpacks past 1000 bytes"), "{refused}");
+        assert!(pkg.optional_part("word/document.xml").unwrap_err().to_string().contains("past 1000 bytes"));
+        assert!(pkg.optional_part("word/none.xml").unwrap().is_none());
         assert_eq!(pkg.text("a.xml").map(|t| t.len()), Some(800));
         assert_eq!(pkg.text("b.xml"), None, "past the bytes in all");
         let refused = pkg.part("b.xml", "missing").unwrap_err().to_string();
