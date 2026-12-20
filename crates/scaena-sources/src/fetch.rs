@@ -110,10 +110,7 @@ pub fn remote(spec: &str) -> Result<Option<Remote>, SourceError> {
         return Ok(Some(Remote::Sec { query: query.trim().to_string(), forms }));
     }
     let lower = spec.to_ascii_lowercase();
-    let on_github = ["https://github.com/", "http://github.com/", "https://www.github.com/", "github.com/"]
-        .iter()
-        .any(|p| lower.starts_with(p));
-    if lower.starts_with("github:") || on_github {
+    if lower.starts_with("github:") || github::web_path(spec).is_some() {
         let r = github::parse(spec).ok_or_else(|| {
             SourceError::Unreadable(format!("`{spec}` names no GitHub repository: github:OWNER/REPO"))
         })?;
@@ -799,6 +796,22 @@ mod tests {
         let (mut f, _) = Fetch::new(remote, &Reach::default()).unwrap();
         let Step::Done(s) = f.answer(200, "application/octet-stream", b"%PDF-1.7").unwrap() else { panic!() };
         assert_eq!((s.name.as_str(), s.kind), ("Drive file.pdf", Kind::Pdf));
+    }
+
+    #[test]
+    fn a_copied_document_link_matches_the_tree_by_filename() {
+        let link = "https://GitHub.com/Org/Repo/blob/Main/docs/Caf%C3%A9%20+%20Tea.md?plain=1#L8";
+        let remote = remote(link).unwrap().unwrap();
+        let (mut f, meta) = Fetch::new(remote, &Reach { browser: true, ..Reach::default() }).unwrap();
+        assert_eq!(meta.url, "https://api.github.com/repos/Org/Repo");
+        let Step::Get(tree) = f.answer(200, "application/json", b"{}").unwrap() else { panic!() };
+        assert_eq!(tree.url, "https://api.github.com/repos/Org/Repo/git/trees/Main?recursive=1");
+        let files = json!({ "tree": [
+            { "type": "blob", "path": "README.md", "size": 500 },
+            { "type": "blob", "path": "docs/Café + Tea.md", "size": 500 }
+        ] });
+        let Step::Get(doc) = f.answer(200, "application/json", files.to_string().as_bytes()).unwrap() else { panic!() };
+        assert_eq!(doc.url, "https://raw.githubusercontent.com/Org/Repo/Main/docs/Caf%C3%A9%20%2B%20Tea.md");
     }
 
     #[test]
